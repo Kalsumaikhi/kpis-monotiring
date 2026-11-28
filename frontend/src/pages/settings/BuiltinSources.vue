@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, apiGet, apiSend } from '../../api/client'
 import type { RunNowResult, Source, SourcePatchResult, StoredKey } from '../../api/types'
 import { fetchKeys } from '../../composables/useKeys'
@@ -15,6 +15,10 @@ const error = ref<string | null>(null)
 const cron = reactive<Record<string, string>>({})
 const cronError = reactive<Record<string, string>>({})
 const busy = reactive<Record<string, boolean>>({})
+const seriesText = reactive<Record<string, string>>({})
+const seriesError = reactive<Record<string, string>>({})
+const showKeys = computed(() => sources.value.some((x) => x.credential_supported))
+const columns = computed(() => (showKeys.value ? 6 : 5))
 
 const PRESETS = [
   { label: 'Daily 03:00', value: '0 3 * * *' },
@@ -30,7 +34,10 @@ async function load() {
     // Logins are browser sessions for KPIs only; a built-in source would send the password as a header.
     keys.value = list.some((s) => s.credential_supported) ? (await fetchKeys()).filter((k) => k.kind !== 'login') : []
     sources.value = list
-    for (const s of list) cron[s.slug] = s.cron ?? ''
+    for (const s of list) {
+      cron[s.slug] = s.cron ?? ''
+      if (s.supports_series) seriesText[s.slug] = (s.series ?? []).join('\n')
+    }
   } catch (e) {
     error.value = e instanceof ApiError ? e.detail : 'Could not load sources'
   } finally {
@@ -87,6 +94,37 @@ async function setKey(s: Source, ev: Event) {
   }
 }
 
+/** One id per line, trimmed, blanks and repeats dropped (the server checks the ids). */
+function parseSeries(text: string): string[] {
+  return [...new Set(text.split('\n').map((l) => l.trim()).filter((l) => l !== ''))]
+}
+
+function sameList(a: string[], b: string[] | null | undefined): boolean {
+  return !!b && a.length === b.length && a.every((x, i) => x === b[i])
+}
+
+function seriesChanged(s: Source): boolean {
+  const ids = parseSeries(seriesText[s.slug] ?? '')
+  return ids.length > 0 && !sameList(ids, s.series)
+}
+
+async function saveSeries(s: Source, series: string[] | null) {
+  if (busy[s.slug]) return
+  busy[s.slug] = true
+  seriesError[s.slug] = ''
+  try {
+    const res = await apiSend<SourcePatchResult>('PATCH', `/api/sources/${s.slug}`, { series })
+    s.series = res.series ?? series ?? s.default_series ?? []
+    seriesText[s.slug] = s.series.join('\n')
+    show(`${s.name} updated`)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 422) seriesError[s.slug] = e.detail
+    else show(e instanceof ApiError ? e.detail : 'Could not save', 'error')
+  } finally {
+    busy[s.slug] = false
+  }
+}
+
 async function runNow(s: Source) {
   busy[s.slug] = true
   try {
@@ -112,15 +150,16 @@ async function runNow(s: Source) {
             <th scope="col">Source</th>
             <th scope="col">Enabled</th>
             <th scope="col">Schedule</th>
-            <th v-if="sources.some((x) => x.credential_supported)" scope="col">Key</th>
+            <th v-if="showKeys" scope="col">Key</th>
             <th scope="col">Last run</th>
             <th scope="col"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
-          <tr v-if="loading && !sources.length"><td colspan="6" class="muted state">Loading…</td></tr>
-          <tr v-else-if="!sources.length"><td colspan="6" class="muted state">No built-in sources.</td></tr>
-          <tr v-for="s in sources" :key="s.slug">
+          <tr v-if="loading && !sources.length"><td :colspan="columns" class="muted state">Loading…</td></tr>
+          <tr v-else-if="!sources.length"><td :colspan="columns" class="muted state">No built-in sources.</td></tr>
+          <template v-for="s in sources" :key="s.slug">
+          <tr :class="{ 'has-series': s.supports_series }">
             <td><strong>{{ s.name }}</strong></td>
             <td>
               <label class="switch">
@@ -142,7 +181,7 @@ async function runNow(s: Source) {
               </div>
               <p v-if="cronError[s.slug]" :id="`ce-${s.slug}`" class="error-text" role="alert">{{ cronError[s.slug] }}</p>
             </td>
-            <td v-if="sources.some((x) => x.credential_supported)">
+            <td v-if="showKeys">
               <select
                 v-if="s.credential_supported" :value="s.credential_id === null ? '' : String(s.credential_id)" :data-test="`key-${s.slug}`"
                 :aria-label="`${s.name} key`" :disabled="busy[s.slug]" @change="setKey(s, $event)"
@@ -161,6 +200,24 @@ async function runNow(s: Source) {
             </td>
             <td><button type="button" class="btn secondary" :data-test="`run-${s.slug}`" :disabled="busy[s.slug]" @click="runNow(s)">Run now</button></td>
           </tr>
+          <tr v-if="s.supports_series" class="series-row">
+            <td :colspan="columns">
+              <details class="series" :open="!!seriesError[s.slug]">
+                <summary>Tracked series <span class="muted">({{ (s.series ?? []).length }})</span></summary>
+                <label :for="`series-${s.slug}`" class="muted small">One series id per line. Removing a series deletes its stored data; a new series starts without alerts on its first check.</label>
+                <textarea
+                  :id="`series-${s.slug}`" v-model="seriesText[s.slug]" class="mono" rows="8" spellcheck="false" :data-test="`series-${s.slug}`"
+                  :aria-invalid="seriesError[s.slug] ? 'true' : 'false'" :aria-describedby="seriesError[s.slug] ? `se-${s.slug}` : undefined"
+                />
+                <p v-if="seriesError[s.slug]" :id="`se-${s.slug}`" class="error-text" role="alert">{{ seriesError[s.slug] }}</p>
+                <div class="series-actions">
+                  <button type="button" class="btn" :data-test="`series-save-${s.slug}`" :disabled="busy[s.slug] || !seriesChanged(s)" @click="saveSeries(s, parseSeries(seriesText[s.slug] ?? ''))">Save series</button>
+                  <button type="button" class="btn secondary" :data-test="`series-reset-${s.slug}`" :disabled="busy[s.slug] || sameList(s.default_series ?? [], s.series)" @click="saveSeries(s, null)">Reset to defaults</button>
+                </div>
+              </details>
+            </td>
+          </tr>
+          </template>
         </tbody>
       </table>
     </div>
@@ -183,5 +240,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .chip { all: unset; cursor: pointer; font-size: 0.8125rem; color: var(--link); border: 1px solid var(--border); border-radius: 999px; padding: 1px 10px; }
 .chip:hover { border-color: var(--link); }
+tr.has-series td { border-bottom: 0; }
+.series-row td { padding-top: 0; }
+.series summary { cursor: pointer; font-weight: 500; min-height: 32px; display: flex; align-items: center; gap: 4px; }
+.series summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.series label { display: block; margin: 4px 0 6px; }
+.series textarea { display: block; width: 100%; max-width: 32rem; box-sizing: border-box; font-size: 0.875rem; }
+.series-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 </style>

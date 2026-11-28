@@ -42,10 +42,15 @@ export interface Source {
   credential_id: number | null
   credential_name: string | null
   credential_supported: boolean
+  // Curated portals: the tracked series ids (series/default_series are null otherwise)
+  supports_series?: boolean
+  series?: string[] | null
+  default_series?: string[] | null
 }
 // PATCH /api/sources/{slug}
-export interface SourcePatchResult { slug: string; enabled: boolean; cron: string | null; credential_id?: number | null }
-export interface SourcePatch { enabled?: boolean; cron?: string; credential_id?: number | null }
+export interface SourcePatchResult { slug: string; enabled: boolean; cron: string | null; credential_id?: number | null; series?: string[] }
+// series: null resets to the connector's defaults
+export interface SourcePatch { enabled?: boolean; cron?: string; credential_id?: number | null; series?: string[] | null }
 // POST /api/sources/{slug}/run (202)
 export interface RunNowResult { run_id: number }
 
