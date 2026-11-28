@@ -1,0 +1,23 @@
+{
+ "realtime_start": "2026-11-28",
+ "realtime_end": "2026-11-28",
+ "seriess": [
+  {
+   "id": "MKTGDPCNA646NWDB",
+   "realtime_start": "2026-11-28",
+   "realtime_end": "2026-11-28",
+   "title": "Gross Domestic Product for China",
+   "observation_start": "1960-01-01",
+   "observation_end": "2025-01-01",
+   "frequency": "Annual",
+   "frequency_short": "A",
+   "units": "Current U.S. Dollars",
+   "units_short": "Current U.S. $",
+   "seasonal_adjustment": "Not Seasonally Adjusted",
+   "seasonal_adjustment_short": "NSA",
+   "last_updated": "2026-07-07 14:02:03-05",
+   "popularity": 90,
+   "notes": "trimmed"
+  }
+ ]
+}

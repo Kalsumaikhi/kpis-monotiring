@@ -37,6 +37,16 @@ class KeyFailure(Exception):
     is, so it must hold no secret (for a wrong key: "key rejected (HTTP <code>)")."""
 
 
+class KeyRejected(Exception):
+    """Raised by a keyed connector whose API rejects the key with a status other than
+    401/403 (FRED answers 400). Only the status is carried; the pipeline reports it as
+    "key rejected (HTTP <status>)" when the request carried the key."""
+
+    def __init__(self, status: int):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
 class Connector(Protocol):
     slug: str
     name: str

@@ -12,6 +12,7 @@ Tracks public statistical datasets, detects **added, altered and removed** value
 | `sipri-at` | SIPRI Arms Transfers Database | TIV imports and exports per country per year, about 100 KB |
 | `ucdp-ged` | UCDP Georeferenced Event Dataset (GED 26.1) | needs a key: a header key named `x-ucdp-access-token` holding your free UCDP API token. Events and fatalities per country per month, also split by type of violence. About 420 API pages per check (UCDP allows 5,000 requests a day) |
 | `acled` | ACLED (Armed Conflict Location & Event Data) | needs a key: a "username and password" key with your myACLED e-mail and password (the tool trades them for a 24-hour token on each check). Events and fatalities per country per month, also split by event type. The whole event set is paged through on each check |
+| `fred` | FRED, Federal Reserve Bank of St. Louis | needs your FRED API key (a query key named `api_key`); a curated, editable list of about 30 series (G20 GDP, CPI inflation, unemployment) |
 
 ## Architecture
 
@@ -95,6 +96,7 @@ TEST_DATABASE_URL=postgresql+psycopg://kpi:kpi@localhost:5432/kpi_test uv run py
 - **SIPRI Arms Transfers Database**: the same SIPRI terms and fair-use policy as milex (non-commercial use only; commercial use needs a SIPRI licence). Attribution is required ("Information from the Stockholm International Peace Research Institute (SIPRI) Arms Transfers Database, https://www.sipri.org/databases/armstransfers"). The connector uses the public, sign-in-free backend of the SIPRI database web app (the same request as its "Export to CSV" button); it is not a documented API and may change without notice, in which case the run fails with a clear error.
 - **UCDP GED**: free and CC BY 4.0; cite the UCDP dataset publications (see ucdp.uu.se/downloads). The API needs a personal access token, which UCDP issues on request by e-mail to its API maintainer.
 - **ACLED**: use is governed by ACLED's Terms and Conditions (End User License Agreement, Content Usage Terms, Attribution Policy). Automated access is allowed only through ACLED's API, which is what the connector uses; scraping is prohibited. ACLED must be credited as the source, with the date of access ("Source: ACLED (Armed Conflict Location & Event Data), www.acleddata.com"). The data may not be redistributed or republished as-is; some organisations need a separate ACLED licence. The stored rows are monthly totals, not ACLED's events.
+- **FRED**: key needed: yes (your own free FRED API key; add it in Settings → Keys as a query key named `api_key` and pick it for the source). Manual: no. FRED API terms of use apply; many series belong to third parties (those marked "Copyright" in their notes), and using them beyond personal use needs the owner's permission. Attribution: "Source: FRED, Federal Reserve Bank of St. Louis".
 - **IMF WEO**: see the IMF terms of use (imf.org copyright page) before redistributing the data.
 
 ## Dashboard

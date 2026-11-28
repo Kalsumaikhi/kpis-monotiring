@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app import credentials as creds
 from app.connectors import curated
-from app.connectors.base import IndicatorMeta, KeyFailure
+from app.connectors.base import IndicatorMeta, KeyFailure, KeyRejected
 from app.connectors.registry import resolve_connector
 from app.core import raw_store, rollup
 from app.core.canonical import to_canonical
@@ -572,9 +572,11 @@ def run_source(
                             connector.download(client, dest)
                         else:
                             connector.download(client, dest, series=series)
-                except Exception:
+                except Exception as e:
                     if state is not None and state.rejected is not None:
                         raise _KeyFailure(f"key rejected (HTTP {state.rejected})") from None
+                    if isinstance(e, KeyRejected) and state is not None and state.sent:
+                        raise _KeyFailure(f"key rejected (HTTP {e.status})") from None
                     raise
                 finally:  # the raw file must not hold the secret, whether or not download failed
                     if cred is not None:
