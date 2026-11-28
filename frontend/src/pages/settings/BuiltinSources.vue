@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ApiError, apiGet, apiSend } from '../../api/client'
 import type { RunNowResult, Source, SourcePatchResult, StoredKey } from '../../api/types'
 import { fetchKeys } from '../../composables/useKeys'
 import StatusBadge from '../../components/StatusBadge.vue'
+import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import { useToast } from '../../composables/useToast'
 import { absoluteTime, relativeTime } from '../../lib/format'
 
@@ -17,6 +18,14 @@ const cronError = reactive<Record<string, string>>({})
 const busy = reactive<Record<string, boolean>>({})
 const seriesText = reactive<Record<string, string>>({})
 const seriesError = reactive<Record<string, string>>({})
+// Open state of each series disclosure: opened by the user or by an error, closed only by the user.
+const seriesOpen = reactive<Record<string, boolean>>({})
+const pendingRemoval = ref<{ s: Source; series: string[] | null; removed: string[] } | null>(null)
+const removalMessage = computed(() => {
+  const r = pendingRemoval.value?.removed ?? []
+  const shown = r.slice(0, 3).join(', ') + (r.length > 3 ? '…' : '')
+  return `Remove ${r.length} series (${shown}) and delete their stored data?`
+})
 const showKeys = computed(() => sources.value.some((x) => x.credential_supported))
 const columns = computed(() => (showKeys.value ? 6 : 5))
 
@@ -108,6 +117,25 @@ function seriesChanged(s: Source): boolean {
   return ids.length > 0 && !sameList(ids, s.series)
 }
 
+/** Save, but ask first when the new list (null: the defaults) drops series: their data goes. */
+function requestSeries(s: Source, series: string[] | null) {
+  if (busy[s.slug]) return
+  const after = series ?? s.default_series ?? []
+  const removed = (s.series ?? []).filter((x) => !after.includes(x))
+  if (removed.length) pendingRemoval.value = { s, series, removed }
+  else void saveSeries(s, series)
+}
+
+function confirmRemoval() {
+  const p = pendingRemoval.value
+  pendingRemoval.value = null
+  if (p) void saveSeries(p.s, p.series)
+}
+
+function onSeriesToggle(s: Source, ev: Event) {
+  seriesOpen[s.slug] = (ev.target as HTMLDetailsElement).open
+}
+
 async function saveSeries(s: Source, series: string[] | null) {
   if (busy[s.slug]) return
   busy[s.slug] = true
@@ -117,9 +145,13 @@ async function saveSeries(s: Source, series: string[] | null) {
     s.series = res.series ?? series ?? s.default_series ?? []
     seriesText[s.slug] = s.series.join('\n')
     show(`${s.name} updated`)
+    await nextTick()
+    document.querySelector<HTMLElement>(`[data-test="series-summary-${s.slug}"]`)?.focus()
   } catch (e) {
-    if (e instanceof ApiError && e.status === 422) seriesError[s.slug] = e.detail
-    else show(e instanceof ApiError ? e.detail : 'Could not save', 'error')
+    if (e instanceof ApiError && e.status === 422) {
+      seriesError[s.slug] = e.detail
+      seriesOpen[s.slug] = true
+    } else show(e instanceof ApiError ? e.detail : 'Could not save', 'error')
   } finally {
     busy[s.slug] = false
   }
@@ -193,7 +225,8 @@ async function runNow(s: Source) {
             </td>
             <td>
               <template v-if="s.last_run">
-                <StatusBadge :status="s.last_run.status" />
+                <StatusBadge :status="s.needs_key ? 'needs_key' : s.last_run.status" />
+                <div v-if="s.needs_key"><a href="#logins" class="small" :data-test="`add-key-${s.slug}`">Add a key</a></div>
                 <div class="muted small" :title="absoluteTime(s.last_run.finished_at)">{{ relativeTime(s.last_run.finished_at) }}</div>
               </template>
               <span v-else class="muted">Never run</span>
@@ -202,8 +235,11 @@ async function runNow(s: Source) {
           </tr>
           <tr v-if="s.supports_series" class="series-row">
             <td :colspan="columns">
-              <details class="series" :open="!!seriesError[s.slug]">
-                <summary>Tracked series <span class="muted">({{ (s.series ?? []).length }})</span></summary>
+              <details class="series" :open="!!seriesOpen[s.slug]" :data-test="`series-details-${s.slug}`" @toggle="onSeriesToggle(s, $event)">
+                <summary :data-test="`series-summary-${s.slug}`">
+                  <svg class="chev" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4" /></svg>
+                  Tracked series <span class="muted">({{ (s.series ?? []).length }})</span>
+                </summary>
                 <label :for="`series-${s.slug}`" class="muted small">One series id per line. Removing a series deletes its stored data; a new series starts without alerts on its first check.</label>
                 <textarea
                   :id="`series-${s.slug}`" v-model="seriesText[s.slug]" class="mono" rows="8" spellcheck="false" :data-test="`series-${s.slug}`"
@@ -211,8 +247,8 @@ async function runNow(s: Source) {
                 />
                 <p v-if="seriesError[s.slug]" :id="`se-${s.slug}`" class="error-text" role="alert">{{ seriesError[s.slug] }}</p>
                 <div class="series-actions">
-                  <button type="button" class="btn" :data-test="`series-save-${s.slug}`" :disabled="busy[s.slug] || !seriesChanged(s)" @click="saveSeries(s, parseSeries(seriesText[s.slug] ?? ''))">Save series</button>
-                  <button type="button" class="btn secondary" :data-test="`series-reset-${s.slug}`" :disabled="busy[s.slug] || sameList(s.default_series ?? [], s.series)" @click="saveSeries(s, null)">Reset to defaults</button>
+                  <button type="button" class="btn" :data-test="`series-save-${s.slug}`" :disabled="busy[s.slug] || !seriesChanged(s)" @click="requestSeries(s, parseSeries(seriesText[s.slug] ?? ''))">Save series</button>
+                  <button type="button" class="btn secondary" :data-test="`series-reset-${s.slug}`" :disabled="busy[s.slug] || sameList(s.default_series ?? [], s.series)" @click="requestSeries(s, null)">Reset to defaults</button>
                 </div>
               </details>
             </td>
@@ -221,12 +257,16 @@ async function runNow(s: Source) {
         </tbody>
       </table>
     </div>
+    <ConfirmDialog
+      :open="!!pendingRemoval" title="Remove series?" :message="removalMessage"
+      confirm-label="Remove series" danger @confirm="confirmRemoval" @cancel="pendingRemoval = null"
+    />
   </section>
 </template>
 
 <style scoped>
 .intro { margin: 4px 0 12px; }
-.table-wrap { position: relative; overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius); }
+.table-wrap { container-type: inline-size; position: relative; overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius); }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 th, td { padding: 9px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
 th { background: var(--surface-2); color: var(--text-muted); font-size: 0.8125rem; white-space: nowrap; }
@@ -243,8 +283,12 @@ tbody tr:last-child td { border-bottom: 0; }
 tr.has-series td { border-bottom: 0; }
 .series-row td { padding-top: 0; }
 /* The table scrolls sideways on phones; the editor stays in view at the left edge. */
-.series { position: sticky; left: 12px; max-width: min(32rem, calc(100vw - 72px)); }
-.series summary { cursor: pointer; font-weight: 500; min-height: 32px; display: flex; align-items: center; gap: 4px; }
+.series { position: sticky; left: 12px; max-width: min(32rem, calc(100cqw - 24px)); }
+.series summary { cursor: pointer; font-weight: 500; min-height: 32px; display: flex; align-items: center; gap: 4px; list-style: none; }
+.series summary::-webkit-details-marker { display: none; }
+.chev { flex: none; transition: transform 0.15s ease; }
+.series[open] .chev { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
 .series summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .series label { display: block; margin: 4px 0 6px; }
 .series textarea { display: block; width: 100%; box-sizing: border-box; font-size: 0.875rem; }

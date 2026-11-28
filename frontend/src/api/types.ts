@@ -43,6 +43,8 @@ export interface Source {
   credential_name: string | null
   credential_supported: boolean
   // Curated portals: the tracked series ids (series/default_series are null otherwise)
+  // The last run failed only because no key is picked (not a fetch failure)
+  needs_key?: boolean
   supports_series?: boolean
   series?: string[] | null
   default_series?: string[] | null

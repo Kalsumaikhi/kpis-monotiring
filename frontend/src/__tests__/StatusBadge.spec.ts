@@ -32,3 +32,11 @@ describe('StatusBadge watch target error', () => {
     expect(w.get('[data-icon]').attributes('data-icon-name')).toBe('cross')
   })
 })
+
+describe('StatusBadge needs a key', () => {
+  it('is a warning, not a failure', () => {
+    const w = mount(StatusBadge, { props: { status: 'needs_key' } })
+    expect(w.text()).toContain('Needs a key')
+    expect(w.find('.tone-warn').exists()).toBe(true)
+  })
+})
