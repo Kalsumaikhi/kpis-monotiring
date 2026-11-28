@@ -132,17 +132,36 @@ def _upsert_indicators(session: Session, source_id: int, metas: list[IndicatorMe
 
 
 def _streak(session: Session, run: Run) -> int:
-    ids_statuses = session.execute(
-        select(Run.status)
+    """Consecutive failed runs up to this one. A "needs a key" run is not a fetch failure: it
+    has no streak itself and is skipped when counting the others."""
+    if run.status == "failed" and run.error == NEEDS_KEY:
+        return 0
+    rows = session.execute(
+        select(Run.status, Run.error)
         .where(Run.source_id == run.source_id, Run.id <= run.id)
         .order_by(Run.id.desc())
-    ).scalars()
+    )
     n = 0
-    for status in ids_statuses:
+    for status, error in rows:
         if status != "failed":
             break
-        n += 1
+        if error != NEEDS_KEY:
+            n += 1
     return n
+
+
+def _repeat_needs_key(session: Session, run: Run) -> bool:
+    """A "needs a key" failure alerts once: not again while the previous finished run of the
+    source failed the same way (the _incomplete_note pattern)."""
+    if run.status != "failed" or run.error != NEEDS_KEY:
+        return False
+    prev = session.execute(
+        select(Run.status, Run.error)
+        .where(Run.source_id == run.source_id, Run.id < run.id, Run.status.not_in(_NOT_FINISHED))
+        .order_by(Run.id.desc())
+        .limit(1)
+    ).first()
+    return prev is not None and prev.status == "failed" and prev.error == NEEDS_KEY
 
 
 def _top_indicators(session: Session, run: Run) -> list[tuple[str, int]]:
@@ -219,7 +238,7 @@ def _notify(session: Session, run: Run, notifier, connector=None) -> None:
     optional notify_extras(session, run) hook, e.g. logins that now need a sign-in; they
     are taken whatever the run's final status."""
     hook = getattr(connector, "notify_extras", None)
-    if notifier is None:
+    if notifier is None or _repeat_needs_key(session, run):
         return
     try:
         source = session.get(Source, run.source_id)
@@ -436,17 +455,22 @@ def _had_keyed_run(session: Session, source_id: int, run_id: int) -> bool:
                              Run.status.in_(("ok", "no_change", "baseline"))).exists())))
 
 
-def _series_baseline(session: Session, connector, source_id: int, excl: list[str]):
-    """For a curated connector (see connectors/curated.py), after staging: add the indicators
-    of series fetched for the first time to the silent-baseline list. Returns the new list and
-    a function that records the staged series as seen (call it only when data is applied,
+def _series_baseline(session: Session, connector, source_id: int, parsed):
+    """For a curated connector (see connectors/curated.py), after staging and before the diff:
+    run the series backstop (rows of series no longer listed are dropped; a requested series
+    with no rows in a complete parse makes it incomplete, in place), then add the indicators
+    of series fetched for the first time to the silent-baseline list. Returns that list and a
+    function that records the staged series as seen (call it only when data is applied,
     before the commit), or None for other connectors."""
+    excl = list(parsed.baseline_indicators)
     if not curated.supports_series(connector):
         return excl, None
     source = session.get(Source, source_id)
-    seen = curated.seen_series(session, source)
+    current = curated.curated_series(source, connector.DEFAULT_SERIES)
+    curated.check_staged_series(session, parsed, current)
+    seen = [s for s in curated.seen_series(session, source) if s in current]
     new_indicators, staged = curated.staged_baseline(session, seen)
-    return [*excl, *new_indicators], lambda: curated.mark_seen(source, seen, staged)
+    return [*excl, *new_indicators], lambda: curated.mark_seen(source, seen, staged, current)
 
 
 def _skipped_deletions_before(session: Session, source_id: int, run_id: int) -> bool:
@@ -575,8 +599,7 @@ def run_source(
         try:
             parsed = connector.parse(dest)
             stage_rows(session, _canonical_rows(parsed.rows))
-            excl, mark_seen = _series_baseline(session, connector, source.id,
-                                               parsed.baseline_indicators)
+            excl, mark_seen = _series_baseline(session, connector, source.id, parsed)
             diff = compute_diff(session, source.id, parsed.complete, excl)
             has_history = session.scalar(
                 select(
@@ -671,8 +694,7 @@ def approve_run(session_factory: SessionFactory, run_id: int, notifier: Notifier
         try:
             parsed = connector.parse(Path(run.raw_path))
             stage_rows(session, _canonical_rows(parsed.rows))
-            excl, mark_seen = _series_baseline(session, connector, source.id,
-                                               parsed.baseline_indicators)
+            excl, mark_seen = _series_baseline(session, connector, source.id, parsed)
             diff = compute_diff(session, source.id, parsed.complete, excl)
             apply_diff(session, source.id, run.id, parsed.complete, record_changes=True,
                        exclude_indicators=excl)

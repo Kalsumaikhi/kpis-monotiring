@@ -15,7 +15,7 @@ from app.api.deps import get_session
 from app.api.routes_kpis import attribution_for
 from app.connectors import curated
 from app.connectors.registry import resolve_connector
-from app.core.pipeline import _supersede_held
+from app.core.pipeline import NEEDS_KEY, _supersede_held
 from app.models import Change, DataPoint, Credential, Run, Source, WatchTarget
 
 router = APIRouter()
@@ -70,6 +70,9 @@ def _serialise(source: Source, last_run: Run | None, last_change_at, rows_tracke
         "credential_name": credential_name,
         "credential_supported": credential_supported,
         "logins_needed": logins_needed,
+        # The last run failed only because no key is picked (shown apart from a failure).
+        "needs_key": last_run is not None and last_run.status == "failed"
+        and last_run.error == NEEDS_KEY,
         "supports_series": supports_series,
         "series": curated.curated_series(source, connector.DEFAULT_SERIES) if supports_series else None,
         "default_series": list(connector.DEFAULT_SERIES) if supports_series else None,
@@ -162,12 +165,14 @@ def list_sources(access: str | None = None, session: Session = Depends(get_sessi
             text(
                 """
                 SELECT r.source_id, count(*) FROM runs r
-                WHERE r.status = 'failed' AND r.id > COALESCE(
+                WHERE r.status = 'failed' AND r.error IS DISTINCT FROM :needs_key
+                  AND r.id > COALESCE(
                     (SELECT max(x.id) FROM runs x
                      WHERE x.source_id = r.source_id AND x.status <> 'failed'), 0)
                 GROUP BY r.source_id
                 """
-            )
+            ),
+            {"needs_key": NEEDS_KEY},
         ).all()
     )
     incomplete = _incomplete_ids(session)
@@ -244,7 +249,7 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
             if reseries:
                 before = curated.curated_series(source, connector.DEFAULT_SERIES)
                 curated.set_series(session, source, series, connector.DEFAULT_SERIES)
-                if curated.curated_series(source, connector.DEFAULT_SERIES) != before:
+                if set(curated.curated_series(source, connector.DEFAULT_SERIES)) != set(before):
                     # A held run was fetched for the old list: approving it would bring back
                     # removed series' rows or diff the new ones.
                     _supersede_held(session, sid, reason=SERIES_CHANGE)

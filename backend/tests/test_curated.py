@@ -35,11 +35,13 @@ class CuratedFake:
     def __init__(self):
         self.values: dict[str, float] = {}
         self.missing: set[str] = set()  # series the portal answers 404 for
+        self.silent: set[str] = set()  # series that come back empty, with no error recorded
         self.requested: list[list[str]] = []
 
     def download(self, client, dest, series):
         self.requested.append(list(series))
-        data = {s: self.values.get(s, 1.0) for s in series if s not in self.missing}
+        data = {s: self.values.get(s, 1.0) for s in series
+                if s not in self.missing and s not in self.silent}
         failed = {s: "HTTP 404" for s in series if s in self.missing}
         dest.write_text(json.dumps({"series": list(series), "data": data, "failed": failed}))
 
@@ -101,6 +103,11 @@ def test_curated_series_defaults_and_config():
 def test_supports_series():
     assert curated.supports_series(CuratedFake())
     assert not curated.supports_series(FakeConnector())
+
+
+def test_validate_series_rejects_long_input_before_checking_ids():
+    with pytest.raises(ValueError, match="at most 500"):
+        curated.validate_series([""] + ["a"] * 600)
 
 
 @pytest.mark.parametrize("ids, msg", [
@@ -385,7 +392,7 @@ def test_requires_key_without_key_fails_before_any_request(keyed, db_session):
     assert run.error == pipeline.NEEDS_KEY
     assert run.error == "needs a key: add one in Settings → Keys and pick it for this source"
     assert conn.downloads == 0 and not route.called
-    assert rec.runs == [("failed", pipeline.NEEDS_KEY, 1)]
+    assert rec.runs == [("failed", pipeline.NEEDS_KEY, 0)]  # not a fetch failure streak
 
 
 @respx.mock
@@ -466,3 +473,112 @@ def test_runs_keyed_column_migration(db_session):
         assert db_session.execute(has).first() is None
         mod.upgrade()
         assert db_session.execute(has).first() is not None
+
+
+# --- fix round: no-key alerts, backstop, from_raw, reorder ----------------------------------------
+
+def test_sync_sources_creates_keyed_connector_disabled(db_session, monkeypatch):
+    monkeypatch.setitem(registry.CONNECTORS, "fake", NeedsKey())
+    monkeypatch.setitem(registry.CONNECTORS, "cur", CuratedFake())
+    registry.sync_sources(db_session)
+    rows = dict(db_session.execute(select(Source.slug, Source.enabled)
+                                   .where(Source.slug.in_(("fake", "cur")))).all())
+    assert rows == {"fake": False, "cur": True}
+    db_session.execute(text("UPDATE sources SET enabled = true WHERE slug = 'fake'"))
+    registry.sync_sources(db_session)  # an existing row keeps its value
+    assert db_session.scalar(select(Source.enabled).where(Source.slug == "fake")) is True
+
+
+@respx.mock
+def test_needs_key_alerts_only_on_transition(keyed, db_session):
+    src, conn, sf = keyed
+    respx.get("https://api.example.com/data").mock(return_value=httpx.Response(200))
+    rec = Recorder()
+    assert pipeline.run_source(sf, "fake", notifier=rec).status == "failed"
+    assert pipeline.run_source(sf, "fake", notifier=rec).status == "failed"
+    assert rec.runs == [("failed", pipeline.NEEDS_KEY, 0)]
+    # a key fixes it; losing it again alerts again
+    key = _mk_key(db_session)
+    src.credential_id = key.id
+    db_session.flush()
+    assert pipeline.run_source(sf, "fake", notifier=rec).status == "baseline"
+    src.credential_id = None
+    db_session.flush()
+    pipeline.run_source(sf, "fake", notifier=rec)
+    assert [r[0] for r in rec.runs] == ["failed", "baseline", "failed"]
+
+
+@respx.mock
+def test_needs_key_runs_do_not_count_toward_failure_streak(keyed, db_session, client):
+    src, conn, sf = keyed
+    respx.get("https://api.example.com/data").mock(return_value=httpx.Response(200))
+    src.credential_id = _mk_key(db_session).id
+    db_session.flush()
+    conn.fail_download = True
+    rec = Recorder()
+    pipeline.run_source(sf, "fake", notifier=rec)  # a real failure
+    src.credential_id = None
+    db_session.flush()
+    pipeline.run_source(sf, "fake", notifier=rec)  # needs a key
+    pipeline.run_source(sf, "fake", notifier=rec)  # needs a key, silent
+    src.credential_id = _mk_key(db_session, "K2").id
+    db_session.flush()
+    pipeline.run_source(sf, "fake", notifier=rec)  # a real failure again
+    assert [(r[0], r[2]) for r in rec.runs] == [("failed", 1), ("failed", 0), ("failed", 2)]
+    by = {s["slug"]: s for s in client.get("/api/sources").json()}
+    assert by["fake"]["failing_streak"] == 2 and by["fake"]["needs_key"] is False
+    src.credential_id = None
+    db_session.flush()
+    pipeline.run_source(sf, "fake")
+    by = {s["slug"]: s for s in client.get("/api/sources").json()}
+    assert by["fake"]["needs_key"] is True and by["fake"]["failing_streak"] == 2
+
+
+def test_series_with_no_rows_makes_run_incomplete(cur, db_session):
+    src, conn, sf = cur
+    pipeline.run_source(sf, "cur")
+    conn.silent = {"B"}
+    run = pipeline.run_source(sf, "cur")
+    assert run.status == "no_change" and run.removed == 0
+    assert run.error.startswith("incomplete: 1 of 2 series failed: B (no rows)")
+    assert set(_points(db_session, src.id)) == {"A", "B"}
+    assert _changes(db_session, src.id) == 0
+    conn.silent = {"A", "B"}
+    run = pipeline.run_source(sf, "cur")
+    assert run.status == "failed" and "all 2 series failed" in run.error
+
+
+def test_series_with_no_rows_backstop_on_approve(cur, db_session):
+    src, conn, sf = cur
+    pipeline.run_source(sf, "cur")
+    conn.silent, conn.values = {"B"}, {"A": 4.0}
+    held = pipeline.run_source(sf, "cur", force_hold=True)
+    assert held.status == "suspect_pending"
+    assert db_session.scalar(select(func.count()).select_from(PendingChange).where(
+        PendingChange.run_id == held.id, PendingChange.change_type == "removed")) == 0
+    run = pipeline.approve_run(sf, held.id)
+    assert run.status == "ok" and (run.altered, run.removed) == (1, 0)
+    assert "B (no rows)" in run.error
+    assert "B" in _points(db_session, src.id)
+
+
+def test_from_raw_reparse_does_not_resurrect_removed_series(cur, db_session, client):
+    src, conn, sf = cur
+    first = pipeline.run_source(sf, "cur")
+    client.patch("/api/sources/cur", json={"series": ["A"]})
+    run = pipeline.run_source(sf, "cur", from_raw=first.raw_path)
+    assert run.status == "no_change", run.error
+    assert set(_points(db_session, src.id)) == {"A"}
+    db_session.expire_all()
+    assert db_session.get(Source, src.id).config["series_seen"] == ["A"]
+
+
+def test_reorder_only_series_edit_supersedes_nothing(cur, db_session, client):
+    src, conn, sf = cur
+    pipeline.run_source(sf, "cur")
+    conn.values = {"A": 9.0}
+    held = pipeline.run_source(sf, "cur", force_hold=True)
+    r = client.patch("/api/sources/cur", json={"series": ["B", "A"]})
+    assert r.status_code == 200 and r.json()["series"] == ["B", "A"]
+    db_session.expire_all()
+    assert db_session.get(Run, held.id).status == "suspect_pending"

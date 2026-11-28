@@ -28,6 +28,8 @@ class ParseResult:
     warnings: list[str] = field(default_factory=list)
     # Indicators whose rows are stored silently this run (no counts, no changes).
     baseline_indicators: list[str] = field(default_factory=list)
+    # Curated connectors (connectors/curated.py): the series the raw file was fetched for.
+    series: list[str] | None = None
 
 
 class KeyFailure(Exception):

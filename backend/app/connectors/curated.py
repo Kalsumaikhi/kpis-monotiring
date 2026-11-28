@@ -15,6 +15,11 @@ the user can edit in Settings. The contract for such a connector:
   datasets). The pipeline relies on both: a series fetched for the first time (not in
   ``config["series_seen"]``) is a silent baseline, by putting its indicators in
   ``baseline_indicators``; removing a series deletes its data_points by dataset.
+- ``parse`` sets ``ParseResult.series`` to the requested list (``apply_series_failures``
+  does it). As a backstop the pipeline drops staged rows of series no longer in the list (a
+  re-parse of an old raw file must not bring a removed series back), and when the parse says
+  it is complete but a requested series has no rows, it records that series as failed with
+  the reason "no rows", so a silently empty answer never reads as removals.
 - A series that fails on its own (HTTP 404, an unknown id, an empty or malformed answer)
   is recorded in the raw file and passed to ``apply_series_failures`` at the end of parse:
   the run is incomplete (no removals), not failed. When every series failed it raises, so the
@@ -67,7 +72,10 @@ def validate_series(ids: Any) -> list[str]:
         raise ValueError("series must be a list of ids")
     if not ids:
         raise ValueError("series needs at least one id (send null to reset to the defaults)")
+    if len(ids) > MAX_SERIES:
+        raise ValueError(f"at most {MAX_SERIES} series")
     out: list[str] = []
+    seen: set[str] = set()
     for i in ids:
         if not isinstance(i, str):
             raise ValueError("each series id must be text")
@@ -77,10 +85,9 @@ def validate_series(ids: Any) -> list[str]:
             raise ValueError(f"series id {i[:40]!r} must be printable ASCII")
         if i != i.strip():
             raise ValueError(f"series id {i[:40]!r} has leading or trailing spaces")
-        if i not in out:
+        if i not in seen:
+            seen.add(i)
             out.append(i)
-    if len(out) > MAX_SERIES:
-        raise ValueError(f"at most {MAX_SERIES} series")
     return out
 
 
@@ -102,6 +109,8 @@ def apply_series_failures(result: ParseResult, failed: Mapping[str, str],
     ``"incomplete: N of M series failed: ID (reason), ..."`` goes first. All of them:
     raises ``AllSeriesFailed``, which fails the run.
     """
+    if result.series is None:
+        result.series = list(requested)
     if not failed:
         return result
     shown = ", ".join(f"{s} ({_safe_reason(r)})" for s, r in list(failed.items())[:_SHOWN])
@@ -128,6 +137,20 @@ def seen_series(session: Session, source) -> list[str]:
         select(DataPoint.dataset).where(DataPoint.source_id == source.id).distinct()))
 
 
+def check_staged_series(session: Session, result: ParseResult, current: Sequence[str]) -> None:
+    """Backstop after staging: drop rows of series not in ``current`` (the source's list now),
+    then, if the parse is complete, mark each requested series that has no rows as failed
+    ("no rows") through ``apply_series_failures`` (raises when none has rows)."""
+    session.execute(text("DELETE FROM staging WHERE NOT (dataset = ANY(CAST(:cur AS text[])))"),
+                    {"cur": list(current)})
+    if not result.complete:
+        return  # the connector already said which series failed
+    cur = set(current)
+    requested = [s for s in (result.series if result.series is not None else current) if s in cur]
+    have = set(session.scalars(text("SELECT DISTINCT dataset FROM staging")))
+    apply_series_failures(result, {s: "no rows" for s in requested if s not in have}, requested)
+
+
 def staged_baseline(session: Session, seen: Sequence[str]) -> tuple[list[str], list[str]]:
     """From the staged rows of this run: (indicators of series not seen before, which go in
     baseline_indicators; every series that has rows)."""
@@ -137,9 +160,11 @@ def staged_baseline(session: Session, seen: Sequence[str]) -> tuple[list[str], l
     return new_indicators, sorted({d for d, _ in staged})
 
 
-def mark_seen(source, seen: Sequence[str], staged: Sequence[str]) -> None:
-    """Add the series that produced rows to ``config["series_seen"]`` (caller commits)."""
-    source.config = {**(source.config or {}), "series_seen": sorted(set(seen) | set(staged))}
+def mark_seen(source, seen: Sequence[str], staged: Sequence[str], current: Sequence[str]) -> None:
+    """Add the series that produced rows to ``config["series_seen"]``, keeping only those in
+    the current list (caller commits)."""
+    keep = (set(seen) | set(staged)) & set(current)
+    source.config = {**(source.config or {}), "series_seen": sorted(keep)}
 
 
 def set_series(session: Session, source, series: list[str] | None,
