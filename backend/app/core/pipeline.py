@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app import credentials as creds
+from app.connectors import curated
 from app.connectors.base import IndicatorMeta
 from app.connectors.registry import resolve_connector
 from app.core import raw_store, rollup
@@ -412,6 +413,27 @@ def _scrub_raw(dest: Path, cred: creds.Credential) -> None:
 
 
 SKIPPED_DELETIONS = "key baseline skipped deletions"  # also read by the notifier
+NEEDS_KEY = "needs a key: add one in Settings → Keys and pick it for this source"
+
+
+def _had_keyed_run(session: Session, source_id: int, run_id: int) -> bool:
+    """Whether an earlier successful run of the source was fetched with its key."""
+    return bool(session.scalar(select(
+        select(Run.id).where(Run.source_id == source_id, Run.id < run_id, Run.keyed.is_(True),
+                             Run.status.in_(("ok", "no_change", "baseline"))).exists())))
+
+
+def _series_baseline(session: Session, connector, source_id: int, excl: list[str]):
+    """For a curated connector (see connectors/curated.py), after staging: add the indicators
+    of series fetched for the first time to the silent-baseline list. Returns the new list and
+    a function that records the staged series as seen (call it only when data is applied,
+    before the commit), or None for other connectors."""
+    if not curated.supports_series(connector):
+        return excl, None
+    source = session.get(Source, source_id)
+    seen = curated.seen_series(session, source)
+    new_indicators, staged = curated.staged_baseline(session, seen)
+    return [*excl, *new_indicators], lambda: curated.mark_seen(source, seen, staged)
 
 
 def _skipped_deletions_before(session: Session, source_id: int, run_id: int) -> bool:
@@ -470,13 +492,26 @@ def run_source(
         # Read under the lock: a key change takes it too, so this stays true for the whole
         # run (see patch_source). Only a fetched run is the new key's baseline.
         session.refresh(source)
+        key_id = source.credential_id if _key_hosts(connector) and from_raw is None else None
+        if key_id is not None:
+            run.keyed = True
+            if not _had_keyed_run(session, source.id, run_id):
+                # A key stored before the connector sent keys (M9), or a first keyed run:
+                # keyed data is never diffed against data fetched without the key. The flag's
+                # time is this run's start, so this run counts as the key's first baseline.
+                source.needs_baseline = True
+                source.needs_baseline_at = run.started_at
+            session.commit()
         key_baseline = source.needs_baseline and from_raw is None and not force_hold
+        series = (curated.curated_series(source, connector.DEFAULT_SERIES)
+                  if curated.supports_series(connector) and from_raw is None else None)
 
         cred = None
         state = None
-        key_id = source.credential_id if _key_hosts(connector) and from_raw is None else None
         key_error: str | None = None
         try:
+            if key_id is None and from_raw is None and getattr(connector, "requires_key", False):
+                raise _KeyFailure(NEEDS_KEY)  # never an anonymous request (Plan 3b)
             suffix = connector.raw_suffix
             dest = raw_store.path_for(slug, run_id, suffix)
             run.raw_path = str(dest)
@@ -496,7 +531,10 @@ def run_source(
                     hooks = {"request": [state.on_request], "response": [state.on_response]}
                 try:
                     with httpx.Client(timeout=60, follow_redirects=True, event_hooks=hooks) as client:
-                        connector.download(client, dest)
+                        if series is None:
+                            connector.download(client, dest)
+                        else:
+                            connector.download(client, dest, series=series)
                 except Exception:
                     if state is not None and state.rejected is not None:
                         raise _KeyFailure(f"key rejected (HTTP {state.rejected})") from None
@@ -521,8 +559,9 @@ def run_source(
 
         try:
             parsed = connector.parse(dest)
-            excl = parsed.baseline_indicators
             stage_rows(session, _canonical_rows(parsed.rows))
+            excl, mark_seen = _series_baseline(session, connector, source.id,
+                                               parsed.baseline_indicators)
             diff = compute_diff(session, source.id, parsed.complete, excl)
             has_history = session.scalar(
                 select(
@@ -573,6 +612,8 @@ def run_source(
                 apply_diff(session, source.id, run_id, parsed.complete, record_changes=True,
                            exclude_indicators=excl)
                 status = "ok"
+            if mark_seen is not None and status != "suspect_pending":
+                mark_seen()
             _finish(session, run, status, diff, parsed.indicators, parsed.vintage, warnings)
         except Exception as e:  # noqa: BLE001
             run = _fail(session, run_id, e, cred)
@@ -615,9 +656,13 @@ def approve_run(session_factory: SessionFactory, run_id: int, notifier: Notifier
         try:
             parsed = connector.parse(Path(run.raw_path))
             stage_rows(session, _canonical_rows(parsed.rows))
-            diff = compute_diff(session, source.id, parsed.complete, parsed.baseline_indicators)
+            excl, mark_seen = _series_baseline(session, connector, source.id,
+                                               parsed.baseline_indicators)
+            diff = compute_diff(session, source.id, parsed.complete, excl)
             apply_diff(session, source.id, run.id, parsed.complete, record_changes=True,
-                       exclude_indicators=parsed.baseline_indicators)
+                       exclude_indicators=excl)
+            if mark_seen is not None:
+                mark_seen()
             run.trigger = "approve"
             run.error = None
             # The raw file is the single source of truth: changes were just recorded from it.

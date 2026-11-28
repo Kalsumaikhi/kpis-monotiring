@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.util import iso, source_lock
 from app.api.deps import get_session
 from app.api.routes_kpis import attribution_for
+from app.connectors import curated
 from app.connectors.registry import resolve_connector
 from app.core.pipeline import _supersede_held
 from app.models import Change, DataPoint, Credential, Run, Source, WatchTarget
@@ -24,6 +25,11 @@ class SourcePatch(BaseModel):
     enabled: bool | None = None
     cron: str | None = None
     credential_id: int | None = None
+    # Curated portals only: the series ids to track; null resets to the connector's defaults.
+    series: list | None = None
+
+
+BUSY = "a check is running for this source; try again when it finishes"
 
 
 def _source_or_404(session: Session, slug: str) -> Source:
@@ -35,7 +41,8 @@ def _source_or_404(session: Session, slug: str) -> Source:
 
 def _serialise(source: Source, last_run: Run | None, last_change_at, rows_tracked, changes_30d, streak,
                incomplete=False, noisy_targets=0, last_success_at=None,
-               credential_name=None, credential_supported=False, logins_needed=0):
+               credential_name=None, credential_supported=False, logins_needed=0, connector=None):
+    supports_series = connector is not None and curated.supports_series(connector)
     return {
         "slug": source.slug,
         "name": source.name,
@@ -63,7 +70,19 @@ def _serialise(source: Source, last_run: Run | None, last_change_at, rows_tracke
         "credential_name": credential_name,
         "credential_supported": credential_supported,
         "logins_needed": logins_needed,
+        "supports_series": supports_series,
+        "series": curated.curated_series(source, connector.DEFAULT_SERIES) if supports_series else None,
+        "default_series": list(connector.DEFAULT_SERIES) if supports_series else None,
     }
+
+
+def _connector(session: Session, source: Source):
+    if source.access == "watch":
+        return None
+    try:
+        return resolve_connector(session, source.slug)
+    except KeyError:
+        return None
 
 
 def _supports_keys(session: Session, source: Source) -> bool:
@@ -164,12 +183,14 @@ def list_sources(access: str | None = None, session: Session = Depends(get_sessi
             rows.get(s.id, 0), change_stats.get(s.id, (None, 0))[1], streaks.get(s.id, 0),
             s.id in incomplete, noisy.get(s.id, 0), last_success.get(s.id),
             cred_names.get(s.credential_id), _supports_keys(session, s), logins_needed.get(s.id, 0),
+            _connector(session, s),
         )
         for s in sources
     ]
 
 
 KEY_CHANGE = "a key change"
+SERIES_CHANGE = "a change to the tracked series"
 
 
 @router.patch("/sources/{slug}")
@@ -180,6 +201,17 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
             CronTrigger.from_crontab(body.cron)
         except Exception:  # noqa: BLE001 - APScheduler raises ValueError or KeyError variants
             raise HTTPException(422, "invalid cron expression") from None
+    connector = _connector(session, source)
+    reseries = "series" in body.model_fields_set
+    series = None
+    if reseries:
+        if connector is None or not curated.supports_series(connector):
+            raise HTTPException(422, "this source doesn't have a series list")
+        if body.series is not None:
+            try:
+                series = curated.validate_series(body.series)
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from None
     rekeys = False
     if "credential_id" in body.model_fields_set:
         if body.credential_id is not None:
@@ -191,9 +223,10 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
             if key.kind == "login":  # a login is a browser session, never a request header
                 raise HTTPException(422, "a login can only be used by KPIs")
         rekeys = body.credential_id != source.credential_id
-    if not (rekeys and _supports_keys(session, source)):  # a key it never sends changes nothing
+    keys_used = _supports_keys(session, source)
+    if not ((rekeys and keys_used) or reseries):  # a key it never sends changes nothing
         _apply_source_patch(source, body)
-        if rekeys:
+        if "credential_id" in body.model_fields_set:
             source.credential_id = body.credential_id
         session.commit()
     else:
@@ -203,17 +236,31 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
         # hold for the whole run: no run can be fetching with the old key and then clear
         # the flag, and no approval can apply old-key data. 409 while a run holds it.
         sid = source.id
-        with source_lock(session, sid, "a check is running for this source; try again when it finishes"):
+        # A series edit takes the lock too: a run must not stage a list that changes under it,
+        # and the removed series' rows are deleted here.
+        with source_lock(session, sid, BUSY):
             session.refresh(source)  # state may have changed while waiting
             _apply_source_patch(source, body)
-            if body.credential_id != source.credential_id:
+            if reseries:
+                before = curated.curated_series(source, connector.DEFAULT_SERIES)
+                curated.set_series(session, source, series, connector.DEFAULT_SERIES)
+                if curated.curated_series(source, connector.DEFAULT_SERIES) != before:
+                    # A held run was fetched for the old list: approving it would bring back
+                    # removed series' rows or diff the new ones.
+                    _supersede_held(session, sid, reason=SERIES_CHANGE)
+            if "credential_id" in body.model_fields_set \
+                    and body.credential_id != source.credential_id:
                 source.credential_id = body.credential_id
-                source.needs_baseline = True
-                source.needs_baseline_at = func.clock_timestamp()
-                _supersede_held(session, sid, reason=KEY_CHANGE)
+                if keys_used:
+                    source.needs_baseline = True
+                    source.needs_baseline_at = func.clock_timestamp()
+                    _supersede_held(session, sid, reason=KEY_CHANGE)
             session.commit()
-    return {"slug": source.slug, "enabled": source.enabled, "cron": source.cron,
-            "credential_id": source.credential_id}
+    out = {"slug": source.slug, "enabled": source.enabled, "cron": source.cron,
+           "credential_id": source.credential_id}
+    if connector is not None and curated.supports_series(connector):
+        out["series"] = curated.curated_series(source, connector.DEFAULT_SERIES)
+    return out
 
 
 def _apply_source_patch(source: Source, body: SourcePatch) -> None:

@@ -47,6 +47,11 @@ class Connector(Protocol):
     # query key in the URL, a header key in the request). Log or raise with
     # type(e).__name__ and a status code instead. The pipeline scrubs run.error and the raw
     # file as a backstop, but logs and anything else the connector emits are not scrubbed.
+    # Optional: `requires_key: bool = False`. True for a source that must never be fetched
+    # anonymously (its terms or API need the user's key): with no key set the run fails before
+    # any request with pipeline.NEEDS_KEY. Set it together with credential_hosts.
+    # Optional: `DEFAULT_SERIES: tuple[str, ...]` makes the connector a curated portal whose
+    # download takes `series=`; see app/connectors/curated.py for that contract.
 
     def download(self, client: httpx.Client, dest: Path) -> None:
         """Write exactly one raw file at `dest`."""
