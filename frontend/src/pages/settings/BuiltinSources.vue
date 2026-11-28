@@ -242,10 +242,12 @@ tbody tr:last-child td { border-bottom: 0; }
 .chip:hover { border-color: var(--link); }
 tr.has-series td { border-bottom: 0; }
 .series-row td { padding-top: 0; }
+/* The table scrolls sideways on phones; the editor stays in view at the left edge. */
+.series { position: sticky; left: 12px; max-width: min(32rem, calc(100vw - 72px)); }
 .series summary { cursor: pointer; font-weight: 500; min-height: 32px; display: flex; align-items: center; gap: 4px; }
 .series summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .series label { display: block; margin: 4px 0 6px; }
-.series textarea { display: block; width: 100%; max-width: 32rem; box-sizing: border-box; font-size: 0.875rem; }
+.series textarea { display: block; width: 100%; box-sizing: border-box; font-size: 0.875rem; }
 .series-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 </style>
