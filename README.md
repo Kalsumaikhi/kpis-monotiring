@@ -10,6 +10,8 @@ Tracks public statistical datasets, detects **added, altered and removed** value
 | `imf-weo` | IMF World Economic Outlook | |
 | `sipri-milex` | SIPRI Military Expenditure Database | about 1 MB workbook |
 | `sipri-at` | SIPRI Arms Transfers Database | TIV imports and exports per country per year, about 100 KB |
+| `ucdp-ged` | UCDP Georeferenced Event Dataset (GED 26.1) | needs a key: a header key named `x-ucdp-access-token` holding your free UCDP API token. Events and fatalities per country per month, also split by type of violence. About 420 API pages per check (UCDP allows 5,000 requests a day) |
+| `acled` | ACLED (Armed Conflict Location & Event Data) | needs a key: a "username and password" key with your myACLED e-mail and password (the tool trades them for a 24-hour token on each check). Events and fatalities per country per month, also split by event type. The whole event set is paged through on each check |
 
 ## Architecture
 
@@ -91,6 +93,8 @@ TEST_DATABASE_URL=postgresql+psycopg://kpi:kpi@localhost:5432/kpi_test uv run py
 - **World Bank WDI**: CC BY 4.0. Attribute the World Bank.
 - **SIPRI Military Expenditure Database**: free to download, cite and use for statistical or analytical purposes under its fair-use policy: non-commercial use and reproducing less than 10 per cent of the data set. Attribution is required ("Information from the Stockholm International Peace Research Institute (SIPRI) Military Expenditure Database, https://doi.org/10.55163/CQGC9685"). Commercial use, including internal tools for business advantage, needs a SIPRI licence. See the SIPRI terms and conditions.
 - **SIPRI Arms Transfers Database**: the same SIPRI terms and fair-use policy as milex (non-commercial use only; commercial use needs a SIPRI licence). Attribution is required ("Information from the Stockholm International Peace Research Institute (SIPRI) Arms Transfers Database, https://www.sipri.org/databases/armstransfers"). The connector uses the public, sign-in-free backend of the SIPRI database web app (the same request as its "Export to CSV" button); it is not a documented API and may change without notice, in which case the run fails with a clear error.
+- **UCDP GED**: free and CC BY 4.0; cite the UCDP dataset publications (see ucdp.uu.se/downloads). The API needs a personal access token, which UCDP issues on request by e-mail to its API maintainer.
+- **ACLED**: use is governed by ACLED's Terms and Conditions (End User License Agreement, Content Usage Terms, Attribution Policy). Automated access is allowed only through ACLED's API, which is what the connector uses; scraping is prohibited. ACLED must be credited as the source, with the date of access ("Source: ACLED (Armed Conflict Location & Event Data), www.acleddata.com"). The data may not be redistributed or republished as-is; some organisations need a separate ACLED licence. The stored rows are monthly totals, not ACLED's events.
 - **IMF WEO**: see the IMF terms of use (imf.org copyright page) before redistributing the data.
 
 ## Dashboard
@@ -222,7 +226,7 @@ Until you sign in, the monitor does not keep trying by itself, so the site doesn
 
 ## Attribution
 
-Every dashboard page that shows data from a built-in source carries that source's attribution line (World Bank CC BY 4.0, SIPRI citation, IMF DataMapper). Keep these when sharing screenshots or exports; see "Data and licensing" above.
+Every dashboard page that shows data from a built-in source carries that source's attribution line (World Bank CC BY 4.0, SIPRI citation, IMF DataMapper, UCDP CC BY 4.0, ACLED). Keep these when sharing screenshots or exports; see "Data and licensing" above.
 
 ## End-to-end test
 

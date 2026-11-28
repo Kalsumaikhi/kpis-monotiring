@@ -1,0 +1,24 @@
+{
+ "status": 200,
+ "success": true,
+ "last_update": 12,
+ "count": 2,
+ "total_count": 5,
+ "messages": [],
+ "data": [
+  {
+   "event_date": "2023-02-01",
+   "event_type": "Strategic developments",
+   "country": "Mexico",
+   "fatalities": "0"
+  },
+  {
+   "event_date": "2023-02-01",
+   "event_type": "Violence against civilians",
+   "country": "Mexico",
+   "fatalities": "2"
+  }
+ ],
+ "filename": "acled_data",
+ "next_cursor": null
+}

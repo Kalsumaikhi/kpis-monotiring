@@ -30,6 +30,11 @@ class ParseResult:
     baseline_indicators: list[str] = field(default_factory=list)
 
 
+class KeyFailure(Exception):
+    """Raised by a connector's exchange_key for a key problem; str(e) becomes the run error as
+    is, so it must hold no secret (for a wrong key: "key rejected (HTTP <code>)")."""
+
+
 class Connector(Protocol):
     slug: str
     name: str
@@ -50,6 +55,11 @@ class Connector(Protocol):
     # Optional: `requires_key: bool = False`. True for a source that must never be fetched
     # anonymously (its terms or API need the user's key): with no key set the run fails before
     # any request with pipeline.NEEDS_KEY. Set it together with credential_hosts.
+    # Optional: `exchange_key(client, cred) -> credentials.Credential` for a key that must be
+    # traded for a short-lived token first (ACLED's OAuth password grant). The pipeline calls it
+    # after loading the key, before download, on a client without key hooks; the hooks then
+    # send the returned credential (only to credential_hosts) and both are scrubbed from the
+    # raw file. Raise KeyFailure for a missing or rejected key.
     # Optional: `DEFAULT_SERIES: tuple[str, ...]` makes the connector a curated portal whose
     # download takes `series=`; see app/connectors/curated.py for that contract.
 

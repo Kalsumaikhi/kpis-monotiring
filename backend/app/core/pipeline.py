@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app import credentials as creds
 from app.connectors import curated
-from app.connectors.base import IndicatorMeta
+from app.connectors.base import IndicatorMeta, KeyFailure
 from app.connectors.registry import resolve_connector
 from app.core import raw_store, rollup
 from app.core.canonical import to_canonical
@@ -386,6 +386,19 @@ def _load_key(session: Session, credential_id: int) -> creds.Credential:
     return cred
 
 
+def _exchange_key(connector, cred: creds.Credential) -> creds.Credential:
+    """The credential to send: the stored one, or what the connector's exchange_key trades it
+    for (see base.py). A KeyFailure becomes the run's key error."""
+    exchange = getattr(connector, "exchange_key", None)
+    if exchange is None:
+        return cred
+    try:
+        with httpx.Client(timeout=60, follow_redirects=False) as client:
+            return exchange(client, cred)
+    except KeyFailure as e:
+        raise _KeyFailure(str(e)) from None
+
+
 def _record_key_use(session: Session, credential_id: int | None, error: str | None) -> None:
     if credential_id is None:
         return
@@ -527,7 +540,7 @@ def run_source(
                     # End the read transaction now: the session must not sit idle in a
                     # transaction during a long download (nothing below relies on it).
                     session.commit()
-                    state = _KeyState(cred, _key_hosts(connector))
+                    state = _KeyState(_exchange_key(connector, cred), _key_hosts(connector))
                     hooks = {"request": [state.on_request], "response": [state.on_response]}
                 try:
                     with httpx.Client(timeout=60, follow_redirects=True, event_hooks=hooks) as client:
@@ -542,6 +555,8 @@ def run_source(
                 finally:  # the raw file must not hold the secret, whether or not download failed
                     if cred is not None:
                         _scrub_raw(dest, cred)
+                    if state is not None and state.cred is not cred:
+                        _scrub_raw(dest, state.cred)  # an exchanged token
                 if state is not None and state.rejected is not None:
                     raise _KeyFailure(f"key rejected (HTTP {state.rejected})")
         except Exception as e:  # noqa: BLE001
