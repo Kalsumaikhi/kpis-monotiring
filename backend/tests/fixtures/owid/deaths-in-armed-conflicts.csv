@@ -1,0 +1,16 @@
+entity,code,year,number_deaths_ongoing_conflicts_high__conflict_type_all,number_deaths_ongoing_conflicts__conflict_type_all,number_deaths_ongoing_conflicts_low__conflict_type_all
+Abyei,,1989,0,0,0
+Abyei,,2024,91,91,91
+Abyei,,2025,0,0,0
+Afghanistan,AFG,1989,17642,5411,2141
+Afghanistan,AFG,2024,638,365,268
+Afghanistan,AFG,2025,780,330,178
+Africa (UCDP),UCDP_AFR,1989,60772,41611,41550
+Africa (UCDP),UCDP_AFR,2024,45906,31995,27872
+Africa (UCDP),UCDP_AFR,2025,163556,108907,49792
+East Germany,OWID_GDR,1989,0,0,0
+East Germany,OWID_GDR,2024,0,0,0
+East Germany,OWID_GDR,2025,0,0,0
+World,OWID_WRL,1989,108225,67945,61191
+World,OWID_WRL,2024,230821,187023,151885
+World,OWID_WRL,2025,350592,244579,170016

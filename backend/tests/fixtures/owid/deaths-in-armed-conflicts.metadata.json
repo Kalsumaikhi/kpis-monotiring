@@ -1,0 +1,54 @@
+{
+ "chart": {
+  "title": "Deaths in armed conflicts",
+  "note": "'Best' estimates as identified by UCDP.",
+  "citation": "Uppsala Conflict Data Program (2026); geoBoundaries (2023)",
+  "originalChartUrl": "https://ourworldindata.org/grapher/deaths-in-armed-conflicts?v=1&csvType=full&useColumnShortNames=true"
+ },
+ "columns": {
+  "number_deaths_ongoing_conflicts_high__conflict_type_all": {
+   "titleShort": "High estimate",
+   "titleLong": "High estimate",
+   "shortUnit": "",
+   "unit": "deaths",
+   "timespan": "1989-2025",
+   "type": "Integer",
+   "owidVariableId": 1269989,
+   "shortName": "number_deaths_ongoing_conflicts_high__conflict_type_all",
+   "lastUpdated": "2026-06-10",
+   "nextUpdate": "2027-06-10",
+   "citationShort": "Uppsala Conflict Data Program (2026); geoBoundaries (2023) – processed by Our World in Data",
+   "fullMetadata": "https://api.ourworldindata.org/v1/indicators/1269989.metadata.json"
+  },
+  "number_deaths_ongoing_conflicts__conflict_type_all": {
+   "titleShort": "Best estimate",
+   "titleLong": "Best estimate",
+   "shortUnit": "",
+   "unit": "deaths",
+   "timespan": "1989-2025",
+   "type": "Integer",
+   "owidVariableId": 1269974,
+   "shortName": "number_deaths_ongoing_conflicts__conflict_type_all",
+   "lastUpdated": "2026-06-10",
+   "nextUpdate": "2027-06-10",
+   "citationShort": "Uppsala Conflict Data Program (2026); geoBoundaries (2023) – processed by Our World in Data",
+   "fullMetadata": "https://api.ourworldindata.org/v1/indicators/1269974.metadata.json"
+  },
+  "number_deaths_ongoing_conflicts_low__conflict_type_all": {
+   "titleShort": "Low estimate",
+   "titleLong": "Low estimate",
+   "shortUnit": "",
+   "unit": "deaths",
+   "timespan": "1989-2025",
+   "type": "Integer",
+   "owidVariableId": 1270013,
+   "shortName": "number_deaths_ongoing_conflicts_low__conflict_type_all",
+   "lastUpdated": "2026-06-10",
+   "nextUpdate": "2027-06-10",
+   "citationShort": "Uppsala Conflict Data Program (2026); geoBoundaries (2023) – processed by Our World in Data",
+   "fullMetadata": "https://api.ourworldindata.org/v1/indicators/1270013.metadata.json"
+  }
+ },
+ "dateDownloaded": "2026-12-02",
+ "activeFilters": {}
+}

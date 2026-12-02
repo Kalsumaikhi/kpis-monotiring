@@ -1,0 +1,26 @@
+{
+ "id": 1269989,
+ "name": "Deaths in ongoing conflicts (high estimate) - Conflict type: all",
+ "unit": "deaths",
+ "shortName": "number_deaths_ongoing_conflicts_high__conflict_type_all",
+ "nonRedistributable": false,
+ "updatedAt": "2026-10-12T23:45:19.000Z",
+ "origins": [
+  {
+   "producer": "Uppsala Conflict Data Program",
+   "title": "Georeferenced Event Dataset",
+   "license": {
+    "url": "https://creativecommons.org/licenses/by/4.0/",
+    "name": "CC BY 4.0"
+   }
+  },
+  {
+   "producer": "geoBoundaries",
+   "title": "geoBoundaries – Comprehensive Global Administrative Zones (CGAZ)",
+   "license": {
+    "url": "https://creativecommons.org/licenses/by/4.0/",
+    "name": "CC BY 4.0"
+   }
+  }
+ ]
+}
