@@ -1,7 +1,7 @@
 {
  "TotalCount": 5,
  "TotalPages": 2,
- "PreviousPageUrl": "https://ucdpapi.pcr.uu.se/api/gedevents/26.1?pagesize=1000&page=1",
+ "PreviousPageUrl": "https://ucdpapi.pcr.uu.se/api/gedevents/26.1?pagesize=3&page=1",
  "NextPageUrl": "",
  "Result": [
   {

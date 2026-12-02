@@ -7,12 +7,14 @@
  "messages": [],
  "data": [
   {
+   "event_id_cnty": "MEX70129",
    "event_date": "2023-02-01",
    "event_type": "Strategic developments",
    "country": "Mexico",
    "fatalities": "0"
   },
   {
+   "event_id_cnty": "MEX70206",
    "event_date": "2023-02-01",
    "event_type": "Violence against civilians",
    "country": "Mexico",

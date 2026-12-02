@@ -25,9 +25,16 @@ from app.core import pipeline
 from app.models import Credential, DataPoint, Source
 
 FX = Path(__file__).parent / "fixtures"
-UCDP_URL = f"https://ucdpapi.pcr.uu.se/api/gedevents/{ucdp_mod.VERSION}"
+UCDP_URL = f"https://ucdpapi.pcr.uu.se/api/gedevents/{ucdp_mod.DEFAULT_VERSION}"
+PROBE_URL = "https://ucdpapi.pcr.uu.se/api/gedevents/27.1"
 ACLED_URL = "https://acleddata.com/api/acled/read"
 TOKEN_URL = "https://acleddata.com/oauth/token"
+
+
+@pytest.fixture(autouse=True)
+def small_ucdp_pages(monkeypatch):
+    # The fixture pages say TotalCount 5 in 2 pages, i.e. a page size of 3.
+    monkeypatch.setattr(ucdp_mod, "PAGE_SIZE", 3)
 
 
 def _page(slug: str, n: int) -> dict:
@@ -42,7 +49,10 @@ def _vals(result) -> dict:
     return out
 
 
-def _mock_ucdp(pages=(1, 2), fail_page=None, status=500):
+def _mock_ucdp(pages=(1, 2), fail_page=None, status=500, probe=404, url=UCDP_URL):
+    respx.get(PROBE_URL).mock(return_value=httpx.Response(probe, json={
+        "TotalCount": 420000, "TotalPages": 420000, "Result": [{"id": 1}]}))
+
     def handler(request):
         n = int(request.url.params["page"])
         assert request.url.params["pagesize"] == str(ucdp_mod.PAGE_SIZE)
@@ -52,7 +62,7 @@ def _mock_ucdp(pages=(1, 2), fail_page=None, status=500):
         if n not in pages:
             return httpx.Response(500, text="out of bounds")
         return httpx.Response(200, json=_page("ucdp", n))
-    return respx.get(UCDP_URL).mock(side_effect=handler)
+    return respx.get(url).mock(side_effect=handler)
 
 
 def _mock_acled(fail_cursor=None, status=500, pages=None):
@@ -61,8 +71,9 @@ def _mock_acled(fail_cursor=None, status=500, pages=None):
     def handler(request):
         p = request.url.params
         assert p["_format"] == "json" and p["with_total"] == "true"
+        assert p["export_type"] == "dyadic"
         assert p["limit"] == str(acled_mod.PAGE_SIZE)
-        assert p["fields"] == "event_date|event_type|country|fatalities"
+        assert p["fields"] == "event_id_cnty|event_date|event_type|country|fatalities"
         cur = p["cursor"]
         if cur == fail_cursor:
             return httpx.Response(status, json={"message": "error"})
@@ -88,7 +99,8 @@ def test_ucdp_paginates_and_aggregates_per_country_month(tmp_path):
     assert sorted(int(c.request.url.params["page"]) for c in route.calls) == [1, 2]
     res = UcdpGed().parse(dest)
     assert res.complete is True
-    assert res.vintage == f"UCDP GED {ucdp_mod.VERSION}"
+    assert res.vintage == f"GED version {ucdp_mod.DEFAULT_VERSION}"
+    assert res.warnings == []
     v = _vals(res)
     yem = "Yemen (North Yemen)"
     assert v[("events", yem, "2010-09")] == 2
@@ -162,9 +174,9 @@ def test_ucdp_parse_is_deterministic(tmp_path):
 def test_ucdp_truncated_raw_fails(tmp_path):
     raw = tmp_path / "raw.jsonl.gz"
     with gzip.open(raw, "wt", encoding="utf-8") as f:
-        f.write(json.dumps({"format": "kpi-events/1", "source": "ucdp-ged",
-                            "version": ucdp_mod.VERSION, "total": 1}) + "\n")
-        f.write(json.dumps(["Ukraine", "2014-08-03", 2, 3]) + "\n")  # no end line
+        f.write(json.dumps({"format": "kpi-events/2", "source": "ucdp-ged",
+                            "version": ucdp_mod.DEFAULT_VERSION, "total": 1}) + "\n")
+        f.write(json.dumps([8, "Ukraine", "2014-08-03", 2, 3]) + "\n")  # no end line
     with pytest.raises(ValueError, match="truncated"):
         list(UcdpGed().parse(raw).rows)
 
@@ -198,7 +210,8 @@ def test_acled_cursor_pagination_and_aggregation(tmp_path):
     assert v[("events_strategic_developments", "Mexico", "2023-02")] == 1
     assert ("events_battles", "Mexico", "2023-02") not in v
     assert len(v) == 14
-    assert res.vintage.startswith("ACLED, accessed ")
+    assert res.vintage.startswith("accessed 20")
+    assert res.warnings == []
 
 
 @respx.mock
@@ -359,3 +372,341 @@ def test_acled_needs_a_username_and_password_key(db_session, session_factory):
     assert run.status == "failed"
     assert "username and password" in run.error and SECRET not in run.error
     assert not route.called
+
+
+# --- fix round: paging, duplicates, totals, restrictions ----------------------------------------
+
+@respx.mock
+def test_ucdp_next_page_url_must_point_to_page_two(tmp_path):
+    p1 = _page("ucdp", 1)
+    p1["NextPageUrl"] = p1["NextPageUrl"].replace("page=2", "page=1")  # zero-based numbering
+    respx.get(UCDP_URL).mock(return_value=httpx.Response(200, json=p1))
+    with pytest.raises(ValueError, match="page numbering"):
+        UcdpGed().download(httpx.Client(), tmp_path / "raw.jsonl.gz")
+
+
+@respx.mock
+def test_ucdp_server_page_size_cap_fails_after_page_one(tmp_path):
+    p1 = _page("ucdp", 1)
+    p1["TotalPages"] = 5  # the server used a smaller page size than asked for
+    route = respx.get(UCDP_URL).mock(return_value=httpx.Response(200, json=p1))
+    with pytest.raises(ValueError, match="page size"):
+        UcdpGed().download(httpx.Client(), tmp_path / "raw.jsonl.gz")
+    assert route.call_count == 1
+
+
+@respx.mock
+def test_ucdp_repeated_event_fails_parse(tmp_path):
+    p2 = _page("ucdp", 2)
+    p2["Result"][1]["id"] = p2["Result"][0]["id"] = 4  # page 1 has event 4 too
+    respx.get(PROBE_URL).mock(return_value=httpx.Response(404))
+    respx.get(UCDP_URL).mock(side_effect=lambda r: httpx.Response(
+        200, json=_page("ucdp", 1) if r.url.params["page"] == "1" else p2))
+    dest = tmp_path / "raw.jsonl.gz"
+    UcdpGed().download(httpx.Client(), dest)
+    with pytest.raises(ValueError, match="duplicate"):
+        UcdpGed().parse(dest)
+
+
+@respx.mock
+def test_acled_repeated_event_fails_parse(tmp_path):
+    p2 = _page("acled", 2)
+    p2["data"][0]["event_id_cnty"] = "GEO3999"
+    _mock_acled(pages={"0": _page("acled", 1), "48213": p2})
+    dest = tmp_path / "raw.jsonl.gz"
+    Acled().download(httpx.Client(), dest)
+    with pytest.raises(ValueError, match="duplicate"):
+        Acled().parse(dest)
+
+
+@respx.mock
+def test_acled_without_total_fails(tmp_path):
+    p1, p2 = _page("acled", 1), _page("acled", 2)
+    del p1["total_count"], p2["total_count"]
+    _mock_acled(pages={"0": p1, "48213": p2})
+    with pytest.raises(ValueError, match=r"no total \(format change\?\)"):
+        Acled().download(httpx.Client(), tmp_path / "raw.jsonl.gz")
+
+
+@respx.mock
+def test_acled_page_count_must_match_rows(tmp_path):
+    p1 = _page("acled", 1)
+    p1["count"] = 2
+    _mock_acled(pages={"0": p1, "48213": _page("acled", 2)})
+    with pytest.raises(ValueError, match="count"):
+        Acled().download(httpx.Client(), tmp_path / "raw.jsonl.gz")
+
+
+@respx.mock
+def test_acled_data_restrictions_warn(tmp_path):
+    p1 = {**_page("acled", 1), "data_query_restrictions": {"date_recency": {"months": 12}}}
+    _mock_acled(pages={"0": p1, "48213": _page("acled", 2)})
+    dest = tmp_path / "raw.jsonl.gz"
+    Acled().download(httpx.Client(), dest)
+    res = Acled().parse(dest)
+    assert res.complete is True
+    assert res.warnings == ["ACLED restricts this account's data (date_recency)"]
+
+
+@respx.mock
+def test_acled_token_403_names_consent(db_session, session_factory):
+    _acled_key(db_session)
+    respx.post(TOKEN_URL).mock(return_value=httpx.Response(403, json={"message": "Consent"}))
+    run = pipeline.run_source(session_factory, "acled")
+    assert run.status == "failed"
+    assert run.error == "ACLED account needs consent or API access (HTTP 403)"
+
+
+# --- fix round: UCDP version ----------------------------------------------------------------------
+
+@respx.mock
+def test_ucdp_newer_version_warns_without_incomplete(tmp_path):
+    _mock_ucdp(probe=200)
+    dest = tmp_path / "raw.jsonl.gz"
+    UcdpGed().download(httpx.Client(), dest)
+    res = UcdpGed().parse(dest)
+    assert res.complete is True
+    assert res.warnings == ["UCDP GED 27.1 is available; switch in Settings"]
+
+
+@respx.mock
+@pytest.mark.parametrize("probe", [404, 500])
+def test_ucdp_probe_failure_is_ignored(tmp_path, probe):
+    _mock_ucdp(probe=probe)
+    dest = tmp_path / "raw.jsonl.gz"
+    UcdpGed().download(httpx.Client(), dest)
+    assert UcdpGed().parse(dest).warnings == []
+
+
+@respx.mock
+def test_ucdp_config_version_is_used(tmp_path):
+    old = "https://ucdpapi.pcr.uu.se/api/gedevents/25.1"
+    route = _mock_ucdp(url=old)
+    respx.get("https://ucdpapi.pcr.uu.se/api/gedevents/26.1").mock(
+        return_value=httpx.Response(404))
+    dest = tmp_path / "raw.jsonl.gz"
+    UcdpGed().download(httpx.Client(), dest, config={"version": "25.1"})
+    assert route.call_count == 2
+    assert UcdpGed().parse(dest).vintage == "GED version 25.1"
+
+
+@pytest.mark.parametrize("bad", ["26", "26.1.1", "x.1", "26.1/../x", 26.1])
+def test_ucdp_bad_config_version_fails(tmp_path, bad):
+    with pytest.raises(ValueError, match="version"):
+        UcdpGed().download(httpx.Client(), tmp_path / "raw.jsonl.gz", config={"version": bad})
+
+
+@respx.mock
+def test_pipeline_passes_config_version(db_session, session_factory):
+    src = _source(db_session, "ucdp-ged")
+    src.credential_id = _cred(db_session, kind="header", header_name="x-ucdp-access-token").id
+    src.config = {"version": "25.1"}
+    db_session.flush()
+    route = _mock_ucdp(url="https://ucdpapi.pcr.uu.se/api/gedevents/25.1")
+    respx.get("https://ucdpapi.pcr.uu.se/api/gedevents/26.1").mock(
+        return_value=httpx.Response(404))
+    run = pipeline.run_source(session_factory, "ucdp-ged")
+    assert run.status == "baseline", run.error
+    assert route.called and run.vintage == "GED version 25.1"
+
+
+# --- fix round: the pipeline's key exchange hook ---------------------------------------------------
+
+class Exchanging:
+    slug = "exch"
+    name = "Exch"
+    area = "test"
+    access = "api"
+    raw_suffix = ".json"
+    requires_key = True
+    credential_hosts = ("api.example.com",)
+
+    def __init__(self):
+        self.exchange = lambda client, cred: _bearer(cred)
+        self.download_error = None
+        self.warnings = []
+
+    def exchange_key(self, client, cred):
+        return self.exchange(client, cred)
+
+    def download(self, client, dest):
+        client.get("https://api.example.com/data")
+        if self.download_error:
+            raise RuntimeError(self.download_error)
+        dest.write_text("raw")
+
+    def parse(self, raw):
+        from app.connectors.base import IndicatorMeta, ParseResult
+        from app.core.canonical import RawRow
+        return ParseResult(rows=[RawRow("d", "i", "AT", "2025", 1)], complete=True,
+                           indicators=[IndicatorMeta("i", "I")], warnings=list(self.warnings))
+
+
+def _bearer(cred, kind="header"):
+    return creds.Credential(id=cred.id, name=cred.name, kind=kind, header_name="Authorization",
+                            prefix="Bearer", param_name=None, username=None, secret=TOKEN)
+
+
+@pytest.fixture
+def exch(db_session, session_factory, monkeypatch):
+    from app.connectors import registry
+    src = _source(db_session, "exch")
+    src.credential_id = _cred(db_session, kind="basic", username="u").id
+    db_session.flush()
+    conn = Exchanging()
+    monkeypatch.setitem(registry.CONNECTORS, "exch", conn)
+    respx.get("https://api.example.com/data").mock(return_value=httpx.Response(200))
+    return conn, session_factory
+
+
+@respx.mock
+def test_exchanged_token_is_redacted_from_run_error(exch):
+    conn, sf = exch
+    conn.download_error = f"server said: bad token {TOKEN}"
+    run = pipeline.run_source(sf, "exch")
+    assert run.status == "failed"
+    assert TOKEN not in run.error and "server said" in run.error
+
+
+@respx.mock
+def test_exchanged_token_is_redacted_from_warnings(exch):
+    conn, sf = exch
+    conn.warnings = [f"note {TOKEN}"]
+    run = pipeline.run_source(sf, "exch")
+    assert run.status == "baseline", run.error
+    assert TOKEN not in run.error and "note" in run.error
+
+
+@respx.mock
+@pytest.mark.parametrize("url", ["https://evil.example.org/token", "http://api.example.com/token"])
+def test_exchange_client_refuses_other_hosts(exch, url):
+    conn, sf = exch
+    route = respx.post(url).mock(return_value=httpx.Response(200))
+
+    def exchange(client, cred):
+        client.post(url, data={"password": cred.secret})
+        return _bearer(cred)
+    conn.exchange = exchange
+    run = pipeline.run_source(sf, "exch")
+    assert run.status == "failed" and "key exchange" in run.error
+    assert not route.called
+
+
+@respx.mock
+def test_exchange_client_allows_declared_host(exch):
+    conn, sf = exch
+    route = respx.post("https://api.example.com/token").mock(return_value=httpx.Response(200))
+
+    def exchange(client, cred):
+        client.post("https://api.example.com/token")
+        return _bearer(cred)
+    conn.exchange = exchange
+    assert pipeline.run_source(sf, "exch").status == "baseline"
+    assert route.called
+
+
+@respx.mock
+@pytest.mark.parametrize("bad", ["login", None])
+def test_exchange_must_return_a_sendable_key(exch, bad):
+    conn, sf = exch
+    conn.exchange = (lambda client, cred: _bearer(cred, kind="login")) if bad else \
+        (lambda client, cred: "a token string")
+    run = pipeline.run_source(sf, "exch")
+    assert run.status == "failed" and "key exchange" in run.error
+
+
+@respx.mock
+def test_exchange_other_errors_are_wrapped(exch):
+    conn, sf = exch
+
+    def exchange(client, cred):
+        raise ValueError(f"cannot parse {SECRET}")
+    conn.exchange = exchange
+    run = pipeline.run_source(sf, "exch")
+    assert run.status == "failed"
+    assert run.error == "RuntimeError: key exchange failed (ValueError)"
+
+
+# --- fix round: attribution with the access date, default schedules ---------------------------------
+
+def test_attribution_carries_latest_vintage(db_session):
+    from app.api.routes_kpis import attribution_for
+    from app.models import Run
+    src = _source(db_session, "acled")
+    assert attribution_for("acled", db_session) == CONNECTORS["acled"].attribution
+    for status, vintage in (("baseline", "accessed 2026-11-20"), ("ok", "accessed 2026-11-27"),
+                            ("failed", None)):
+        db_session.add(Run(source_id=src.id, status=status, vintage=vintage))
+        db_session.flush()
+    assert attribution_for("acled", db_session) == \
+        f"{CONNECTORS['acled'].attribution} (accessed 2026-11-27)"
+    # a source without the flag keeps its static line
+    assert attribution_for("worldbank-wdi", db_session) == CONNECTORS["worldbank-wdi"].attribution
+
+
+def test_sync_sources_applies_default_cron_on_insert_only(db_session):
+    from app.connectors import registry
+    db_session.query(Source).filter(Source.slug.in_(["ucdp-ged", "acled"])).delete()
+    db_session.flush()
+    registry.sync_sources(db_session)
+    crons = dict(db_session.execute(select(Source.slug, Source.cron)).all())
+    assert crons["ucdp-ged"] == "23 4 2 * *" and crons["acled"] == "37 4 * * 3"
+    db_session.query(Source).filter(Source.slug == "acled").update({"cron": "1 1 * * *"})
+    db_session.flush()
+    registry.sync_sources(db_session)
+    assert db_session.scalar(select(Source.cron).where(Source.slug == "acled")) == "1 1 * * *"
+
+
+# --- fix round: the UCDP version setting (PATCH /api/sources/ucdp-ged) ----------------------------
+
+@pytest.fixture
+def api(db_session, session_factory, monkeypatch):
+    from app.api import deps
+    from app.api.main import create_app
+    from app.config import get_settings
+    from tests.conftest import api_client
+    monkeypatch.setattr(get_settings(), "dashboard_password", "secret")
+    app = create_app()
+    app.dependency_overrides[deps.get_session] = lambda: db_session
+    app.dependency_overrides[deps.get_session_factory] = lambda: session_factory
+    c = api_client(app)
+    c.auth = ("anyone", "secret")
+    return c
+
+
+def test_patch_ucdp_version(db_session, api):
+    src = _source(db_session, "ucdp-ged")
+    src.config = {"other": 1}
+    db_session.flush()
+    by = {s["slug"]: s for s in api.get("/api/sources").json()}
+    assert by["ucdp-ged"]["version"] == "26.1" and by["ucdp-ged"]["default_version"] == "26.1"
+    r = api.patch("/api/sources/ucdp-ged", json={"version": "27.1"})
+    assert r.status_code == 200 and r.json()["version"] == "27.1"
+    db_session.refresh(src)
+    assert src.config == {"other": 1, "version": "27.1"}
+    r = api.patch("/api/sources/ucdp-ged", json={"version": None})
+    assert r.status_code == 200 and r.json()["version"] == "26.1"
+    db_session.refresh(src)
+    assert src.config == {"other": 1}
+
+
+@pytest.mark.parametrize("bad", ["27", "27.1.1", "../x", "", 27.1])
+def test_patch_ucdp_version_validated(db_session, api, bad):
+    _source(db_session, "ucdp-ged")
+    assert api.patch("/api/sources/ucdp-ged", json={"version": bad}).status_code == 422
+
+
+def test_patch_version_rejected_for_other_sources(db_session, api):
+    _source(db_session, "acled")
+    r = api.patch("/api/sources/acled", json={"version": "1.1"})
+    assert r.status_code == 422
+    by = {s["slug"]: s for s in api.get("/api/sources").json()}
+    assert by["acled"]["version"] is None
+
+
+def test_patch_ucdp_version_409_while_running(db_session, api, held_lock):
+    src = _source(db_session, "ucdp-ged")
+    db_session.commit()
+    held_lock(src.id)
+    r = api.patch("/api/sources/ucdp-ged", json={"version": "27.1"})
+    assert r.status_code == 409

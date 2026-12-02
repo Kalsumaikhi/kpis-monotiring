@@ -3,11 +3,12 @@
 Both connectors page through a JSON API, stream each page to a temporary file, check it, and
 append the few fields they need to one gzip JSON-lines raw file:
 
-    {"format": "kpi-events/1", "source": <slug>, ...header...}
-    [country, "YYYY-MM-DD", type, fatalities]      one line per event
+    {"format": "kpi-events/2", "source": <slug>, ...header...}
+    [event id, country, "YYYY-MM-DD", type, fatalities]      one line per event
     {"end": true, "events": N}
 
-The end line guards against a truncated file. Parse depends only on this file and turns it into
+The end line guards against a truncated file, and parse fails when the event ids are not all
+distinct (a page served twice, or pages that overlap). Parse depends only on this file and turns it into
 country x month rows: `events` and `fatalities` per country and month, plus
 `events_<type>` / `fatalities_<type>` for each event type that occurred in that month (a type
 with no events gives no row). Rows are sorted, so parsing is deterministic.
@@ -16,18 +17,21 @@ with no events gives no row). Rows are sorted, so parsing is deterministic.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import re
+from array import array
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 
 from app.core.canonical import RawRow
 
-FORMAT = "kpi-events/1"
+FORMAT = "kpi-events/2"
 USER_AGENT = "KPI-Monitor/1.0"
 _DATE = re.compile(r"(\d{4})-(\d{2})-\d{2}")
 
@@ -62,15 +66,19 @@ class RawWriter:
         self.f = gzip.open(self.tmp, "wt", encoding="utf-8", newline="\n")
         self.f.write(json.dumps({"format": FORMAT, **header}, ensure_ascii=False) + "\n")
         self.count = 0
+        self.extra: dict = {}  # written on the end line; parse returns it as header["extra"]
 
-    def event(self, country: str, date: str, etype: str | int, fatalities: int) -> None:
-        self.f.write(json.dumps([country, date, etype, fatalities], ensure_ascii=False) + "\n")
+    def event(self, eid: str | int, country: str, date: str, etype: str | int,
+              fatalities: int) -> None:
+        self.f.write(json.dumps([eid, country, date, etype, fatalities], ensure_ascii=False)
+                     + "\n")
         self.count += 1
 
     def close(self, ok: bool) -> None:
         try:
             if ok:
-                self.f.write(json.dumps({"end": True, "events": self.count}) + "\n")
+                self.f.write(json.dumps({"end": True, "events": self.count, **self.extra},
+                                        ensure_ascii=False) + "\n")
             self.f.close()
             if ok:
                 self.tmp.replace(self.dest)
@@ -93,6 +101,11 @@ def as_count(v: Any, what: str) -> int:
     return n
 
 
+def _id_hash(eid: str | int) -> int:
+    digest = hashlib.blake2b(f"{type(eid).__name__}:{eid}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "little", signed=True)
+
+
 def check_event(country: Any, date: Any, what: str) -> tuple[str, str]:
     if not isinstance(country, str) or not country.strip():
         raise ValueError(f"{what}: event without a country")
@@ -107,6 +120,7 @@ def aggregate_raw(raw: Path, source: str, dataset: str,
     the country x month rows (see the module docstring), sorted by country, period, indicator.
     ValueError when the file is not complete or not in the expected format."""
     acc: dict[tuple[str, str, str], int] = defaultdict(int)
+    ids = array("q")  # 8-byte hashes of the event ids: millions of events fit in a few MB
     n = 0
     end = None
     with gzip.open(raw, "rt", encoding="utf-8") as f:
@@ -122,9 +136,12 @@ def aggregate_raw(raw: Path, source: str, dataset: str,
             if isinstance(item, dict) and item.get("end") is True:
                 end = item
                 break
-            if not isinstance(item, list) or len(item) != 4:
+            if not isinstance(item, list) or len(item) != 5:
                 raise ValueError(f"{source} raw file: unexpected event line")
-            country, date, etype, fatalities = item
+            eid, country, date, etype, fatalities = item
+            if isinstance(eid, bool) or not isinstance(eid, (str, int)) or str(eid) == "":
+                raise ValueError(f"{source} raw file: event without an id")
+            ids.append(_id_hash(eid))
             country, date = check_event(country, date, f"{source} raw file")
             fatalities = as_count(fatalities, f"{source} raw file: fatalities")
             period, t = date[:7], type_code(etype)
@@ -134,6 +151,11 @@ def aggregate_raw(raw: Path, source: str, dataset: str,
             n += 1
         if end is None or end.get("events") != n or f.readline():
             raise ValueError(f"{source} raw file is truncated")
+    header["extra"] = {k: v for k, v in end.items() if k not in ("end", "events")}
+    unique = int(np.unique(np.frombuffer(ids, dtype=np.int64)).size) if n else 0
+    if unique != n:
+        raise ValueError(f"{source}: {n - unique} duplicate event ids across pages "
+                         f"({unique} unique of {n})")
     rows = [RawRow(dataset=dataset, indicator=ind, country=c, period=p, value=v)
             for (c, p, ind), v in sorted(acc.items())]
     return header, rows

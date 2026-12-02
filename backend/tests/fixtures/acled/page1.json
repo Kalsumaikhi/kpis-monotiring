@@ -7,18 +7,21 @@
  "messages": [],
  "data": [
   {
+   "event_id_cnty": "GEO3999",
    "event_date": "2023-02-01",
    "event_type": "Protests",
    "country": "Georgia",
    "fatalities": "0"
   },
   {
+   "event_id_cnty": "GEO4001",
    "event_date": "2023-01-31",
    "event_type": "Protests",
    "country": "Georgia",
    "fatalities": "0"
   },
   {
+   "event_id_cnty": "MEX70117",
    "event_date": "2023-02-01",
    "event_type": "Violence against civilians",
    "country": "Mexico",

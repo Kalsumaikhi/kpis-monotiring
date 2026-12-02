@@ -69,9 +69,17 @@ class Connector(Protocol):
     # any request with pipeline.NEEDS_KEY. Set it together with credential_hosts.
     # Optional: `exchange_key(client, cred) -> credentials.Credential` for a key that must be
     # traded for a short-lived token first (ACLED's OAuth password grant). The pipeline calls it
-    # after loading the key, before download, on a client without key hooks; the hooks then
-    # send the returned credential (only to credential_hosts) and both are scrubbed from the
-    # raw file. Raise KeyFailure for a missing or rejected key.
+    # after loading the key, before download, on a client without key hooks that refuses any
+    # request that is not https to a credential_hosts host. It must return a header, query or
+    # basic Credential; the hooks then send it (only to credential_hosts), and both secrets are
+    # scrubbed from the raw file, run errors and warnings. Raise KeyFailure for a missing or
+    # rejected key; any other exception fails the run as "key exchange failed (<type>)".
+    # Optional: `takes_config: bool = False`: download is called with `config=` (a copy of
+    # Source.config), e.g. for a dataset version the user picked.
+    # Optional: `default_cron: str`: the schedule a new sources row gets (sync_sources); an
+    # existing row keeps its own.
+    # Optional: `attribution_needs_vintage: bool = False`: the dashboard shows the attribution
+    # with the latest applied run's vintage, as "<attribution> (<vintage>)".
     # Optional: `DEFAULT_SERIES: tuple[str, ...]` makes the connector a curated portal whose
     # download takes `series=`; see app/connectors/curated.py for that contract.
 

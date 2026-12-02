@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_session
@@ -38,8 +38,24 @@ def _source_id_or_404(session: Session, slug: str) -> int:
     return sid
 
 
-def attribution_for(slug: str) -> str | None:
-    return getattr(CONNECTORS.get(slug), "attribution", None)
+APPLIED = ("ok", "no_change", "baseline")
+
+
+def attribution_for(slug: str, session: Session | None = None) -> str | None:
+    """The connector's attribution line. With attribution_needs_vintage (base.py) and a session,
+    the latest applied run's vintage follows in brackets (ACLED's access date, UCDP's version)."""
+    connector = CONNECTORS.get(slug)
+    line = getattr(connector, "attribution", None)
+    if line is None or session is None or not getattr(connector, "attribution_needs_vintage",
+                                                       False):
+        return line
+    vintage = session.execute(
+        text("SELECT r.vintage FROM runs r JOIN sources s ON s.id = r.source_id "
+             "WHERE s.slug = :slug AND r.status IN :st AND r.vintage IS NOT NULL "
+             "ORDER BY r.id DESC LIMIT 1").bindparams(bindparam("st", expanding=True)),
+        {"slug": slug, "st": list(APPLIED)},
+    ).scalar()
+    return f"{line} ({vintage})" if vintage else line
 
 
 def _today() -> date:
@@ -281,5 +297,5 @@ def series(
              "old": _value(h.old_num, h.old_text), "new": _value(h.new_num, h.new_text)}
             for h in history
         ],
-        "attribution": attribution_for(slug),
+        "attribution": attribution_for(slug, session),
     }

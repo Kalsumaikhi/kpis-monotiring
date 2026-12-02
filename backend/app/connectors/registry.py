@@ -32,13 +32,17 @@ def resolve_connector(session: Session, slug: str) -> Connector:
 
 def sync_sources(session: Session) -> None:
     """Upsert one sources row per connector; cron and enabled of existing rows stay. A new
-    connector with requires_key is created disabled."""
+    connector with requires_key is created disabled, and one with default_cron gets that
+    schedule (others the column default)."""
     for c in CONNECTORS.values():
+        cron = getattr(c, "default_cron", None)
+        cols = "slug, name, area, access, enabled" + (", cron" if cron else "")
+        vals = ":slug, :name, :area, :access, :enabled" + (", :cron" if cron else "")
         session.execute(
             text(
-                """
-                INSERT INTO sources (slug, name, area, access, enabled)
-                VALUES (:slug, :name, :area, :access, :enabled)
+                f"""
+                INSERT INTO sources ({cols})
+                VALUES ({vals})
                 ON CONFLICT (slug) DO UPDATE
                 SET name = EXCLUDED.name, area = EXCLUDED.area, access = EXCLUDED.access
                 """
@@ -46,7 +50,7 @@ def sync_sources(session: Session) -> None:
             # A source that needs the user's key starts disabled: it can't run until a key is
             # picked, and a daily "needs a key" failure helps no one.
             {"slug": c.slug, "name": c.name, "area": c.area, "access": c.access,
-             "enabled": not getattr(c, "requires_key", False)},
+             "enabled": not getattr(c, "requires_key", False), "cron": cron},
         )
     session.commit()
 

@@ -273,11 +273,14 @@ def _detach(session: Session, run: Run) -> Run:
     return run
 
 
-def _fail(session: Session, run_id: int, e: Exception, cred=None, message: str | None = None) -> Run:
+def _fail(session: Session, run_id: int, e: Exception, cred=None, message: str | None = None,
+          sent=None) -> Run:
     session.rollback()
     run = session.get(Run, run_id)
     run.status = "failed"
     run.error = creds.redact(message if message is not None else _safe_error(e), cred)
+    if sent is not None and sent is not cred:  # an exchanged token (base.py exchange_key)
+        run.error = creds.redact(run.error, sent)
     run.finished_at = _now()
     session.commit()
     return run
@@ -405,17 +408,42 @@ def _load_key(session: Session, credential_id: int) -> creds.Credential:
     return cred
 
 
+class _ExchangeRefused(Exception):
+    """A key exchange tried to reach a host outside the connector's credential_hosts."""
+
+
+SENDABLE_KINDS = ("header", "query", "basic")
+
+
 def _exchange_key(connector, cred: creds.Credential) -> creds.Credential:
     """The credential to send: the stored one, or what the connector's exchange_key trades it
-    for (see base.py). A KeyFailure becomes the run's key error."""
+    for (see base.py). The exchange client only reaches https URLs on credential_hosts, and the
+    result must be a header, query or basic key (never a login). A KeyFailure becomes the run's
+    key error; any other failure a RuntimeError naming only the exception type."""
     exchange = getattr(connector, "exchange_key", None)
     if exchange is None:
         return cred
+    hosts = {h.lower() for h in _key_hosts(connector)}
+
+    def only_key_hosts(request: httpx.Request) -> None:
+        if request.url.scheme != "https" or request.url.host.lower() not in hosts:
+            raise _ExchangeRefused()
+
     try:
-        with httpx.Client(timeout=60, follow_redirects=False) as client:
-            return exchange(client, cred)
+        with httpx.Client(timeout=60, follow_redirects=False,
+                          event_hooks={"request": [only_key_hosts]}) as client:
+            sent = exchange(client, cred)
     except KeyFailure as e:
         raise _KeyFailure(str(e)) from None
+    except _ExchangeRefused:
+        raise RuntimeError("key exchange refused a request outside the source's key hosts") \
+            from None
+    except Exception as e:  # noqa: BLE001 - its text may hold the secret
+        raise RuntimeError(f"key exchange failed ({type(e).__name__})") from None
+    if not isinstance(sent, creds.Credential) or sent.kind not in SENDABLE_KINDS \
+            or not sent.secret:
+        raise RuntimeError("key exchange returned an unusable key")
+    return sent
 
 
 def _record_key_use(session: Session, credential_id: int | None, error: str | None) -> None:
@@ -542,6 +570,7 @@ def run_source(
         key_baseline = source.needs_baseline and from_raw is None and not force_hold
         series = (curated.curated_series(source, connector.DEFAULT_SERIES)
                   if curated.supports_series(connector) and from_raw is None else None)
+        config = dict(source.config or {})  # for connectors with takes_config (base.py)
 
         cred = None
         state = None
@@ -568,10 +597,12 @@ def run_source(
                     hooks = {"request": [state.on_request], "response": [state.on_response]}
                 try:
                     with httpx.Client(timeout=60, follow_redirects=True, event_hooks=hooks) as client:
-                        if series is None:
-                            connector.download(client, dest)
-                        else:
-                            connector.download(client, dest, series=series)
+                        kwargs: dict = {}
+                        if series is not None:
+                            kwargs["series"] = series
+                        if getattr(connector, "takes_config", False):
+                            kwargs["config"] = config  # read under the lock, before the run
+                        connector.download(client, dest, **kwargs)
                 except Exception as e:
                     if state is not None and state.rejected is not None:
                         raise _KeyFailure(f"key rejected (HTTP {state.rejected})") from None
@@ -588,7 +619,8 @@ def run_source(
         except Exception as e:  # noqa: BLE001
             if isinstance(e, _KeyFailure):
                 key_error = str(e)
-            run = _fail(session, run_id, e, cred, message=key_error)
+            run = _fail(session, run_id, e, cred, message=key_error,
+                        sent=state.cred if state is not None else None)
             if key_error is not None:  # an unrelated failure says nothing about the key
                 _record_key_use(session, key_id, key_error)
             _on_failed(session, connector, run)
@@ -614,6 +646,8 @@ def run_source(
             )
             run = session.get(Run, run_id)
             warnings = [creds.redact(w, cred) for w in parsed.warnings]
+            if state is not None and state.cred is not cred:  # an exchanged token
+                warnings = [creds.redact(w, state.cred) for w in warnings]
             if not has_history or key_baseline:
                 status = "baseline"
                 if key_baseline and diff.existing > 0 \
@@ -656,7 +690,7 @@ def run_source(
                 mark_seen()
             _finish(session, run, status, diff, parsed.indicators, parsed.vintage, warnings)
         except Exception as e:  # noqa: BLE001
-            run = _fail(session, run_id, e, cred)
+            run = _fail(session, run_id, e, cred, sent=state.cred if state is not None else None)
             _on_failed(session, connector, run)
             _notify(session, run, notifier, connector)
             return _detach(session, run)

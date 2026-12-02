@@ -27,6 +27,8 @@ class SourcePatch(BaseModel):
     credential_id: int | None = None
     # Curated portals only: the series ids to track; null resets to the connector's defaults.
     series: list | None = None
+    # Sources with a dataset version only (UCDP GED): e.g. "27.1"; null resets to the default.
+    version: str | None = None
 
 
 BUSY = "a check is running for this source; try again when it finishes"
@@ -41,8 +43,10 @@ def _source_or_404(session: Session, slug: str) -> Source:
 
 def _serialise(source: Source, last_run: Run | None, last_change_at, rows_tracked, changes_30d, streak,
                incomplete=False, noisy_targets=0, last_success_at=None,
-               credential_name=None, credential_supported=False, logins_needed=0, connector=None):
+               credential_name=None, credential_supported=False, logins_needed=0, connector=None,
+               attribution=None):
     supports_series = connector is not None and curated.supports_series(connector)
+    default_version = _default_version(connector)
     return {
         "slug": source.slug,
         "name": source.name,
@@ -62,7 +66,7 @@ def _serialise(source: Source, last_run: Run | None, last_change_at, rows_tracke
         "rows_tracked": rows_tracked,
         "changes_30d": changes_30d,
         "failing_streak": streak,
-        "attribution": attribution_for(source.slug),
+        "attribution": attribution,
         "incomplete": incomplete,
         "noisy_targets": noisy_targets,
         "last_success_at": iso(last_success_at),
@@ -76,7 +80,19 @@ def _serialise(source: Source, last_run: Run | None, last_change_at, rows_tracke
         "supports_series": supports_series,
         "series": curated.curated_series(source, connector.DEFAULT_SERIES) if supports_series else None,
         "default_series": list(connector.DEFAULT_SERIES) if supports_series else None,
+        # Sources with a dataset version (UCDP GED): the version in use and the default.
+        "version": _version(source, connector) if default_version else None,
+        "default_version": default_version,
     }
+
+
+def _default_version(connector) -> str | None:
+    return getattr(connector, "DEFAULT_VERSION", None) \
+        if getattr(connector, "VERSION_PATTERN", None) is not None else None
+
+
+def _version(source: Source, connector) -> str:
+    return (source.config or {}).get("version") or connector.DEFAULT_VERSION
 
 
 def _connector(session: Session, source: Source):
@@ -188,7 +204,7 @@ def list_sources(access: str | None = None, session: Session = Depends(get_sessi
             rows.get(s.id, 0), change_stats.get(s.id, (None, 0))[1], streaks.get(s.id, 0),
             s.id in incomplete, noisy.get(s.id, 0), last_success.get(s.id),
             cred_names.get(s.credential_id), _supports_keys(session, s), logins_needed.get(s.id, 0),
-            _connector(session, s),
+            _connector(session, s), attribution_for(s.slug, session),
         )
         for s in sources
     ]
@@ -196,6 +212,7 @@ def list_sources(access: str | None = None, session: Session = Depends(get_sessi
 
 KEY_CHANGE = "a key change"
 SERIES_CHANGE = "a change to the tracked series"
+VERSION_CHANGE = "a change to the dataset version"
 
 
 @router.patch("/sources/{slug}")
@@ -217,6 +234,12 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
                 series = curated.validate_series(body.series)
             except ValueError as e:
                 raise HTTPException(422, str(e)) from None
+    reversion = "version" in body.model_fields_set
+    if reversion:
+        if _default_version(connector) is None:
+            raise HTTPException(422, "this source doesn't have a dataset version")
+        if body.version is not None and not connector.VERSION_PATTERN.fullmatch(body.version):
+            raise HTTPException(422, "the version must look like 26.1")
     rekeys = False
     if "credential_id" in body.model_fields_set:
         if body.credential_id is not None:
@@ -229,7 +252,7 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
                 raise HTTPException(422, "a login can only be used by KPIs")
         rekeys = body.credential_id != source.credential_id
     keys_used = _supports_keys(session, source)
-    if not ((rekeys and keys_used) or reseries):  # a key it never sends changes nothing
+    if not ((rekeys and keys_used) or reseries or reversion):  # a key it never sends changes nothing
         _apply_source_patch(source, body)
         if "credential_id" in body.model_fields_set:
             source.credential_id = body.credential_id
@@ -253,6 +276,17 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
                     # A held run was fetched for the old list: approving it would bring back
                     # removed series' rows or diff the new ones.
                     _supersede_held(session, sid, reason=SERIES_CHANGE)
+            if reversion:
+                config = dict(source.config or {})
+                before = config.get("version")
+                if body.version is None or body.version == connector.DEFAULT_VERSION:
+                    config.pop("version", None)
+                else:
+                    config["version"] = body.version
+                source.config = config
+                if config.get("version") != before:
+                    # A held run was fetched from the other version.
+                    _supersede_held(session, sid, reason=VERSION_CHANGE)
             if "credential_id" in body.model_fields_set \
                     and body.credential_id != source.credential_id:
                 source.credential_id = body.credential_id
@@ -265,6 +299,8 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
            "credential_id": source.credential_id}
     if connector is not None and curated.supports_series(connector):
         out["series"] = curated.curated_series(source, connector.DEFAULT_SERIES)
+    if _default_version(connector):
+        out["version"] = _version(source, connector)
     return out
 
 

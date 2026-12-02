@@ -48,11 +48,15 @@ export interface Source {
   supports_series?: boolean
   series?: string[] | null
   default_series?: string[] | null
+  // Sources with a dataset version (UCDP GED): the version in use and the default (null otherwise)
+  version?: string | null
+  default_version?: string | null
 }
 // PATCH /api/sources/{slug}
-export interface SourcePatchResult { slug: string; enabled: boolean; cron: string | null; credential_id?: number | null; series?: string[] }
+export interface SourcePatchResult { slug: string; enabled: boolean; cron: string | null; credential_id?: number | null; series?: string[]; version?: string }
 // series: null resets to the connector's defaults
-export interface SourcePatch { enabled?: boolean; cron?: string; credential_id?: number | null; series?: string[] | null }
+// version: null resets to the default
+export interface SourcePatch { enabled?: boolean; cron?: string; credential_id?: number | null; series?: string[] | null; version?: string | null }
 // POST /api/sources/{slug}/run (202)
 export interface RunNowResult { run_id: number }
 

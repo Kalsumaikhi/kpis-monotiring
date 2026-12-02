@@ -20,6 +20,8 @@ const seriesText = reactive<Record<string, string>>({})
 const seriesError = reactive<Record<string, string>>({})
 // Open state of each series disclosure: opened by the user or by an error, closed only by the user.
 const seriesOpen = reactive<Record<string, boolean>>({})
+const versionText = reactive<Record<string, string>>({})
+const versionError = reactive<Record<string, string>>({})
 const pendingRemoval = ref<{ s: Source; series: string[] | null; removed: string[] } | null>(null)
 const removalMessage = computed(() => {
   const r = pendingRemoval.value?.removed ?? []
@@ -46,6 +48,7 @@ async function load() {
     for (const s of list) {
       cron[s.slug] = s.cron ?? ''
       if (s.supports_series) seriesText[s.slug] = (s.series ?? []).join('\n')
+      if (s.default_version) versionText[s.slug] = s.version ?? s.default_version
     }
   } catch (e) {
     error.value = e instanceof ApiError ? e.detail : 'Could not load sources'
@@ -157,6 +160,24 @@ async function saveSeries(s: Source, series: string[] | null) {
   }
 }
 
+/** Save the dataset version; null goes back to the default. */
+async function saveVersion(s: Source, version: string | null) {
+  if (busy[s.slug]) return
+  busy[s.slug] = true
+  versionError[s.slug] = ''
+  try {
+    const res = await apiSend<SourcePatchResult>('PATCH', `/api/sources/${s.slug}`, { version })
+    s.version = res.version ?? version ?? s.default_version
+    versionText[s.slug] = s.version ?? ''
+    show(`${s.name} updated`)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 422) versionError[s.slug] = e.detail
+    else show(e instanceof ApiError ? e.detail : 'Could not save', 'error')
+  } finally {
+    busy[s.slug] = false
+  }
+}
+
 async function runNow(s: Source) {
   busy[s.slug] = true
   try {
@@ -191,7 +212,7 @@ async function runNow(s: Source) {
           <tr v-if="loading && !sources.length"><td :colspan="columns" class="muted state">Loading…</td></tr>
           <tr v-else-if="!sources.length"><td :colspan="columns" class="muted state">No built-in sources.</td></tr>
           <template v-for="s in sources" :key="s.slug">
-          <tr :class="{ 'has-series': s.supports_series }">
+          <tr :class="{ 'has-series': s.supports_series || s.default_version }">
             <td><strong>{{ s.name }}</strong></td>
             <td>
               <label class="switch">
@@ -253,6 +274,22 @@ async function runNow(s: Source) {
               </details>
             </td>
           </tr>
+          <tr v-if="s.default_version" class="series-row">
+            <td :colspan="columns">
+              <div class="version">
+                <label :for="`version-${s.slug}`">Dataset version</label>
+                <input
+                  :id="`version-${s.slug}`" v-model="versionText[s.slug]" type="text" class="mono" inputmode="decimal" :data-test="`version-${s.slug}`"
+                  :aria-invalid="versionError[s.slug] ? 'true' : 'false'" :aria-describedby="versionError[s.slug] ? `ve-${s.slug}` : `vh-${s.slug}`"
+                  @keydown.enter.prevent="saveVersion(s, (versionText[s.slug] ?? '').trim())"
+                />
+                <button type="button" class="btn secondary" :data-test="`version-save-${s.slug}`" :disabled="busy[s.slug] || !(versionText[s.slug] ?? '').trim() || (versionText[s.slug] ?? '').trim() === s.version" @click="saveVersion(s, (versionText[s.slug] ?? '').trim())">Save</button>
+                <button type="button" class="btn secondary" :data-test="`version-reset-${s.slug}`" :disabled="busy[s.slug] || s.version === s.default_version" @click="saveVersion(s, null)">Use default ({{ s.default_version }})</button>
+              </div>
+              <p v-if="versionError[s.slug]" :id="`ve-${s.slug}`" class="error-text" role="alert">{{ versionError[s.slug] }}</p>
+              <p v-else :id="`vh-${s.slug}`" class="muted small">A check warns when a newer release is out; switching is up to you.</p>
+            </td>
+          </tr>
           </template>
         </tbody>
       </table>
@@ -292,6 +329,9 @@ tr.has-series td { border-bottom: 0; }
 .series summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .series label { display: block; margin: 4px 0 6px; }
 .series textarea { display: block; width: 100%; box-sizing: border-box; font-size: 0.875rem; }
+.version { position: sticky; left: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: calc(100cqw - 24px); }
+.version label { font-weight: 500; }
+.version input { width: 6rem; }
 .series-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 </style>

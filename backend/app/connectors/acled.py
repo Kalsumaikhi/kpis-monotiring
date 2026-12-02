@@ -20,23 +20,34 @@ endpoint, .../elements-acleds-api and the Terms and Conditions (EULA, Attributio
   data_query_restrictions, plus total_count with with_total=true. Default limit 5000 rows.
   Pagination is cursor based (offset paging is deprecated since 27 October 2026 except for
   monadic exports): start with cursor=0, pass each response's next_cursor, stop when it is null.
-- Fields used: event_date (YYYY-MM-DD), event_type, country, fatalities (dyadic export: one row
-  per event).
+- Fields used: event_id_cnty (stable event id), event_date (YYYY-MM-DD), event_type, country,
+  fatalities. export_type=dyadic (the default, pinned): one row per event.
+- The docs: "count" is the number of rows of the page (null unless with_total=true) and
+  "total_count" the number of events matching the query, so with_total=true is requested and
+  total_count is the total (count is only checked against the page's rows).
 - Terms: automated access is allowed only through the API (EULA 7.2), scraping is prohibited;
   ACLED must be credited as the source, with the access date (Attribution Policy). Data may not
   be redistributed or re-published as-is; the dashboard is for the licensee's own use.
 
 Design choices:
-- Every page failure (HTTP error, non-JSON body, status/success not 200/true, missing data, a
-  cursor that does not advance, a page with no rows but a next cursor, or fewer events than
-  total_count) fails the run; there is no partial result.
-- Each page is streamed to disk; the raw file keeps only [country, event_date, event_type,
-  fatalities] per event (see app/connectors/events.py), gzip-compressed, with the access date.
+- Every page failure (HTTP error, non-JSON body, status/success not 200/true, missing data, no
+  total_count, a count that differs from the page's rows, a cursor that does not advance, a
+  page with no rows but a next cursor, fewer events than total_count, or (at parse) repeated
+  event ids) fails the run; there is no partial result.
+- A token-endpoint 400/401 is "key rejected"; its 403 (consent or profile missing, no API
+  access) says "ACLED account needs consent or API access (HTTP 403)".
+- A non-empty data_query_restrictions (the account's tier limits the data) gives a warning
+  naming the restriction keys; the run stays complete (it is all the account may see).
+- Each page is streamed to disk; the raw file keeps only [event_id_cnty, country, event_date,
+  event_type, fatalities] per event (see app/connectors/events.py), gzip-compressed, with the
+  access date.
 - Rows: dataset "ACLED", country = the ACLED country name as written (the API's iso is the
   numeric ISO 3166 code; no ISO3 mapping exists yet), period = YYYY-MM of event_date;
   indicators events, fatalities and events_/fatalities_<event type> (e.g. events_battles); a
   type with no events in that month gives no row; an unknown event type gets its own code.
-- vintage = "ACLED, accessed YYYY-MM-DD" (ACLED is a living dataset).
+- vintage = "accessed YYYY-MM-DD" (ACLED is a living dataset); the dashboard's attribution
+  line shows it (attribution_needs_vintage), as ACLED's Attribution Policy asks.
+- Schedule: weekly (default_cron), matching ACLED's weekly updates.
 - No real response could be recorded without an account: the test fixtures use the documented
   JSON envelope and events from the documentation's example tables.
 """
@@ -55,7 +66,7 @@ from app.connectors.events import (USER_AGENT, RawWriter, aggregate_raw, as_coun
 
 TOKEN_URL = "https://acleddata.com/oauth/token"
 URL = "https://acleddata.com/api/acled/read"
-FIELDS = "event_date|event_type|country|fatalities"
+FIELDS = "event_id_cnty|event_date|event_type|country|fatalities"
 PAGE_SIZE = 5000
 MAX_PAGES = 10_000
 DATASET = "ACLED"
@@ -90,6 +101,8 @@ class Acled:
     slug = "acled"
     name = "ACLED (Armed Conflict Location & Event Data)"
     attribution = "Source: ACLED (Armed Conflict Location & Event Data), www.acleddata.com"
+    attribution_needs_vintage = True  # the line shows "(accessed <date>)", per ACLED's policy
+    default_cron = "37 4 * * 3"  # weekly: ACLED updates its data weekly
     area = "military"
     access = "api"
     raw_suffix = ".jsonl.gz"
@@ -110,8 +123,10 @@ class Acled:
                             timeout=60)
         except httpx.HTTPError as e:
             raise RuntimeError(f"ACLED sign-in failed ({type(e).__name__})") from None
-        if r.status_code in (400, 401, 403):
+        if r.status_code in (400, 401):
             raise KeyFailure(f"key rejected (HTTP {r.status_code})")
+        if r.status_code == 403:
+            raise KeyFailure("ACLED account needs consent or API access (HTTP 403)")
         if r.status_code != 200:
             raise RuntimeError(f"ACLED sign-in returned HTTP {r.status_code}")
         try:
@@ -128,6 +143,7 @@ class Acled:
         part = dest.with_name(dest.name + ".page")
         accessed = datetime.now(timezone.utc).date().isoformat()
         writer = RawWriter(dest, {"source": self.slug, "accessed": accessed})
+        restricted: set[str] = set()
         ok = False
         try:
             cursor, total, n = "0", None, 0
@@ -135,28 +151,38 @@ class Acled:
                 n += 1
                 if n > MAX_PAGES:
                     raise ValueError("ACLED API: too many pages")
-                params = {"_format": "json", "fields": FIELDS, "limit": PAGE_SIZE,
-                          "with_total": "true", "cursor": cursor}
+                params = {"_format": "json", "export_type": "dyadic", "fields": FIELDS,
+                          "limit": PAGE_SIZE, "with_total": "true", "cursor": cursor}
                 body = fetch_json(client, URL, params, part, f"ACLED API page {n}")
                 data, nxt, t = self._envelope(body, n)
                 if total is None:
                     total = t
+                limits = body.get("data_query_restrictions")
+                if isinstance(limits, dict):
+                    restricted |= {str(k) for k, v in limits.items() if v}
+                elif limits:
+                    restricted.add("unspecified")
                 for ev in data:
                     if not isinstance(ev, dict):
                         raise ValueError(f"ACLED API page {n}: unexpected event")
+                    eid = ev.get("event_id_cnty")
+                    if not isinstance(eid, str) or not eid.strip():
+                        raise ValueError(f"ACLED API page {n}: event without an event_id_cnty")
                     country, date = check_event(ev.get("country"), ev.get("event_date"),
                                                 f"ACLED API page {n}")
                     etype = ev.get("event_type")
                     if not isinstance(etype, str) or not etype.strip():
                         raise ValueError(f"ACLED API page {n}: event without an event_type")
-                    writer.event(country, date, etype.strip(),
+                    writer.event(eid.strip(), country, date, etype.strip(),
                                  as_count(ev.get("fatalities"), "ACLED fatalities"))
                 if nxt is None:
                     break
                 if not data or str(nxt) == cursor:
                     raise ValueError(f"ACLED API page {n}: the cursor does not advance")
                 cursor = str(nxt)
-            if total is not None and writer.count < total:
+            if restricted:
+                writer.extra["restrictions"] = sorted(restricted)
+            if writer.count < total:
                 raise ValueError(f"ACLED API returned {writer.count} of {total} events")
             if writer.count == 0:
                 raise ValueError("ACLED API returned no events")
@@ -180,10 +206,14 @@ class Acled:
         if nxt is not None and (isinstance(nxt, bool) or not str(nxt).strip().isdigit()
                                 or int(str(nxt)) <= 0):
             raise ValueError(f"ACLED API page {n}: unexpected next_cursor")
-        total = body.get("total_count")
-        if total is not None:
-            total = as_count(total, "ACLED total_count")
-        return data, nxt, total
+        count = body.get("count")
+        if isinstance(count, int) and not isinstance(count, bool) and count != len(data):
+            raise ValueError(f"ACLED API page {n}: count {count} but {len(data)} rows")
+        # with_total=true is requested: total_count is the number of events matching the
+        # query (the docs: count is the rows of this page, so it is no total).
+        if body.get("total_count") is None:
+            raise ValueError(f"ACLED API page {n}: no total (format change?)")
+        return data, nxt, as_count(body["total_count"], "ACLED total_count")
 
     def parse(self, raw: Path) -> ParseResult:
         header, rows = aggregate_raw(raw, self.slug, DATASET, _type_code)
@@ -195,5 +225,11 @@ class Acled:
         indicators += [IndicatorMeta(code, f"{code.replace('_', ' ').capitalize()} (ACLED)",
                                      "deaths" if code.startswith("fatalities") else "events")
                        for code in extra]
+        warnings = []
+        restricted = header["extra"].get("restrictions")
+        if isinstance(restricted, list) and restricted:
+            # Not "incomplete:": this is all the data the account may see.
+            warnings.append("ACLED restricts this account's data ("
+                            + ", ".join(str(x) for x in restricted)[:200] + ")")
         return ParseResult(rows=rows, complete=True, indicators=indicators,
-                           vintage=f"ACLED, accessed {header.get('accessed')}")
+                           vintage=f"accessed {header.get('accessed')}", warnings=warnings)
