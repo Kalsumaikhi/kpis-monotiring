@@ -710,3 +710,31 @@ def test_patch_ucdp_version_409_while_running(db_session, api, held_lock):
     held_lock(src.id)
     r = api.patch("/api/sources/ucdp-ged", json={"version": "27.1"})
     assert r.status_code == 409
+
+
+# --- fix round 2: the version probe never judges the key -------------------------------------------
+
+@respx.mock
+@pytest.mark.parametrize("code", [401, 403])
+def test_ucdp_probe_401_does_not_reject_the_key(db_session, session_factory, code):
+    src = _source(db_session, "ucdp-ged")
+    src.credential_id = _cred(db_session, kind="header", header_name="x-ucdp-access-token").id
+    db_session.flush()
+    _mock_ucdp(probe=code)
+    run = pipeline.run_source(session_factory, "ucdp-ged")
+    assert run.status == "baseline", run.error
+    assert run.error is None  # no warning
+    probe = [c for c in respx.calls if str(c.request.url).startswith(PROBE_URL)]
+    assert probe and probe[0].request.headers["x-ucdp-access-token"] == SECRET  # still keyed
+    db_session.expire_all()
+    assert db_session.get(Credential, src.credential_id).last_error is None
+
+
+@respx.mock
+def test_ucdp_data_page_401_still_rejects_the_key(db_session, session_factory):
+    src = _source(db_session, "ucdp-ged")
+    src.credential_id = _cred(db_session, kind="header", header_name="x-ucdp-access-token").id
+    db_session.flush()
+    _mock_ucdp(fail_page=2, status=401, probe=401)
+    run = pipeline.run_source(session_factory, "ucdp-ged")
+    assert run.status == "failed" and run.error == "key rejected (HTTP 401)"

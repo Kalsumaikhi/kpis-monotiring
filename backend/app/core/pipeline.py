@@ -357,6 +357,9 @@ class _KeyFailure(Exception):
     """A key problem; str(e) is the run error, stored as is."""
 
 
+KEY_REJECT_EXEMPT = "kpi_key_reject_exempt"  # request extension, see base.py
+
+
 class _KeyState:
     """Per-run key bookkeeping shared with the httpx hooks."""
 
@@ -387,6 +390,8 @@ class _KeyState:
             request.url = httpx.URL(stripped)
 
     def on_response(self, response: httpx.Response) -> None:
+        if response.request.extensions.get(KEY_REJECT_EXEMPT):
+            return  # an optional side request (base.py): its 401/403 says nothing about the key
         if response.request.extensions.get("kpi_keyed") and response.status_code in (401, 403) \
                 and self.rejected is None:
             self.rejected = response.status_code

@@ -64,6 +64,10 @@ class Connector(Protocol):
     # query key in the URL, a header key in the request). Log or raise with
     # type(e).__name__ and a status code instead. The pipeline scrubs run.error and the raw
     # file as a backstop, but logs and anything else the connector emits are not scrubbed.
+    # Request extension `kpi_key_reject_exempt` (True): a 401/403 on that request does not
+    # make the run "key rejected" (the key is still sent to a listed host). Only for optional
+    # side requests whose failure must not judge the key, such as UCDP's newer-release probe;
+    # never for a data request, whose 401/403 must stay key_rejected.
     # Optional: `requires_key: bool = False`. True for a source that must never be fetched
     # anonymously (its terms or API need the user's key): with no key set the run fails before
     # any request with pipeline.NEEDS_KEY. Set it together with credential_hosts.
