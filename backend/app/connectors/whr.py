@@ -54,9 +54,11 @@ HOSTS = ("files.worldhappiness.report", "www.worldhappiness.report", "worldhappi
 HEADERS = {"User-Agent": "KPI-Monitor/1.0"}
 MAX_REDIRECTS = 5
 MAX_URL = 500
+MAX_FILE = 50 * 1024 * 1024  # the workbook is about 135 KB
+MAX_PAGE = 5 * 1024 * 1024  # the data page is about 60 KB
 SHEET_PREFIX = "Data for Figure 2.1"
 _HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
-_FILE = re.compile(r"^WHR(\d{2})_Data_Figure_2\.1[^/]*\.(xlsx|xls)$", re.I)
+_FILE = re.compile(r"^WHR(\d{2})_Data_Figure_2\.1(?:[ _-]?v(\d+))?[^/]*\.(xlsx|xls)$", re.I)
 _EDITION = re.compile(r"WHR(\d{2})", re.I)
 
 YEAR_COL = "Year"
@@ -193,6 +195,10 @@ class Whr:
             for n in ("figure.xlsx", "source.json"):
                 if n not in names:
                     raise ValueError(f"WHR raw zip lacks {n}")
+            for n in ("figure.xlsx", "source.json"):
+                if z.getinfo(n).file_size > MAX_FILE:
+                    raise ValueError(f"WHR raw zip member {n} is larger than "
+                                     f"{MAX_FILE // 2**20} MB")
             source = json.loads(z.read("source.json"))
             data = z.read("figure.xlsx")
         table = _sheet_rows(data)
@@ -205,7 +211,7 @@ class Whr:
         warnings = [f"unknown columns ignored: {', '.join(extra)}"] if extra else []
 
         y_i, c_i = header.index(YEAR_COL), header.index(COUNTRY_COL)
-        cols = [(header.index(h), code) for h, (code, _, _) in COLUMNS.items()]
+        cols = [(header.index(h), h, code) for h, (code, _, _) in COLUMNS.items()]
         rows: list[RawRow] = []
         seen: set[tuple[str, str]] = set()
         unmatched: set[str] = set()
@@ -225,10 +231,13 @@ class Whr:
             if (country, year) in seen:
                 raise ValueError(f"WHR figure data lists {country} for {year} twice")
             seen.add((country, year))
-            for i, code in cols:
+            for i, head, code in cols:
                 v = cells[i]
                 if v is None or (isinstance(v, str) and not v.strip()):
                     continue
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise ValueError(f"WHR figure data row {n}, column {head!r}: the value is "
+                                     "not a number")
                 rows.append(RawRow(dataset="WHR", indicator=code, country=country,
                                    period=year, value=v))
         if not rows:
@@ -250,6 +259,8 @@ class Whr:
 
 
 def _on_site(url: str) -> bool:
+    if not url or not all(33 <= ord(c) < 127 for c in url):
+        return False
     try:
         p = urlsplit(url)
         port = p.port
@@ -260,7 +271,7 @@ def _on_site(url: str) -> bool:
 
 
 def _latest_link(page: str, base: str) -> str:
-    best: tuple[int, int, str] | None = None
+    best: tuple[tuple[int, bool, int], str] | None = None
     for href in _HREF.findall(page):
         url = urljoin(base, html.unescape(href).strip())
         if not _on_site(url):
@@ -268,16 +279,17 @@ def _latest_link(page: str, base: str) -> str:
         m = _FILE.match(PurePosixPath(urlsplit(url).path).name)
         if not m:
             continue
-        # highest edition; for the same edition prefer .xlsx; then the first link on the page
-        key = (int(m.group(1)), m.group(2).lower() == "xlsx")
-        if best is None or key > best[:2]:
-            best = (*key, url)
+        # highest edition; then .xlsx over .xls; then the highest revision (v2, v3; none is
+        # 0); then the first link on the page
+        key = (int(m.group(1)), m.group(3).lower() == "xlsx", int(m.group(2) or 0))
+        if best is None or key > best[0]:
+            best = (key, url)
     if best is None:
         raise ValueError("the WHR data page has no link to the Figure 2.1 data")
-    if not best[1]:
-        raise ValueError(f"the latest WHR Figure 2.1 data (WHR{best[0]:02d}) is an .xls file; "
-                         "only .xlsx can be read")
-    return best[2]
+    if not best[0][1]:
+        raise ValueError(f"the latest WHR Figure 2.1 data (WHR{best[0][0]:02d}) is an .xls "
+                         "file; only .xlsx can be read")
+    return best[1]
 
 
 def _send(client: httpx.Client, url: str) -> httpx.Response:
@@ -287,7 +299,7 @@ def _send(client: httpx.Client, url: str) -> httpx.Response:
         try:
             resp = client.send(client.build_request("GET", url, headers=HEADERS),
                                stream=True, follow_redirects=False)
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise RuntimeError(f"WHR request failed ({type(e).__name__})") from None
         if resp.is_redirect:
             location = resp.headers.get("location", "")
@@ -305,9 +317,13 @@ def _send(client: httpx.Client, url: str) -> httpx.Response:
 
 def _get_text(client: httpx.Client, url: str) -> str:
     resp = _send(client, url)
+    buf = bytearray()
     try:
-        resp.read()
-        return resp.text
+        for chunk in resp.iter_bytes(1 << 16):
+            buf += chunk
+            if len(buf) > MAX_PAGE:
+                raise RuntimeError(f"WHR data page is larger than {MAX_PAGE // 2**20} MB")
+        return buf.decode(resp.encoding or "utf-8", errors="replace")
     except httpx.HTTPError as e:
         raise RuntimeError(f"WHR request failed ({type(e).__name__})") from None
     finally:
@@ -316,9 +332,13 @@ def _get_text(client: httpx.Client, url: str) -> str:
 
 def _stream(client: httpx.Client, url: str, dest: Path) -> None:
     resp = _send(client, url)
+    size = 0
     try:
         with open(dest, "wb") as f:
             for chunk in resp.iter_bytes(1 << 20):
+                size += len(chunk)
+                if size > MAX_FILE:
+                    raise RuntimeError(f"WHR download is larger than {MAX_FILE // 2**20} MB")
                 f.write(chunk)
     except httpx.HTTPError as e:
         raise RuntimeError(f"WHR request failed ({type(e).__name__})") from None

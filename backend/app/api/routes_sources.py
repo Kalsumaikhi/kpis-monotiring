@@ -316,8 +316,11 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
                     config["url"] = body.url
                 source.config = config
                 if config.get("url") != before:
-                    # A held run was fetched from the other file.
+                    # A held run was fetched from the other file, and the next run's file
+                    # may be another edition: it is stored as a silent baseline.
                     _supersede_held(session, sid, reason=URL_CHANGE)
+                    source.needs_baseline = True
+                    source.needs_baseline_at = func.clock_timestamp()
             if "credential_id" in body.model_fields_set \
                     and body.credential_id != source.credential_id:
                 source.credential_id = body.credential_id

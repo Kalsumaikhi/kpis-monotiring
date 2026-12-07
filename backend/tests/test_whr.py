@@ -153,11 +153,15 @@ def test_missing_member_fails(tmp_path):
         Whr().parse(_raw(tmp_path, skip=("figure.xlsx",)))
 
 
-def test_iso_map_has_no_duplicate_targets_except_renames():
+def test_iso_map_is_clean():
+    import re
     from collections import Counter
-    dup = {k for k, v in Counter(WHR_ISO3.values()).items() if v > 1}
-    assert dup <= {"SWZ", "COD", "COG", "CZE", "MKD", "TUR", "CIV", "PSE", "KOR", "MDA", "RUS",
-                   "LAO", "VNM", "HKG", "TWN"}
+
+    from app.connectors.whr import NO_ISO3
+    dup = {k: v for k, v in Counter(WHR_ISO3.values()).items() if v > 1}
+    assert dup == {"SWZ": 2}  # only the Swaziland -> Eswatini rename
+    assert all(re.fullmatch(r"[A-Z]{3}", v) for v in WHR_ISO3.values())
+    assert not NO_ISO3 & WHR_ISO3.keys()
 
 
 # --- download ------------------------------------------------------------------------------
@@ -337,3 +341,167 @@ def test_patch_url_409_while_running(db_session, api, held_lock):
     r = api.patch("/api/sources/whr",
                   json={"url": "https://files.worldhappiness.report/WHR27_Data_Figure_2.1.xlsx"})
     assert r.status_code == 409
+
+
+# --- fix round 1 ---------------------------------------------------------------------------
+
+
+def test_patch_url_sets_baseline_and_clears(db_session, api):
+    src = _source(db_session, "whr")
+    assert not src.needs_baseline
+    url = "https://files.worldhappiness.report/WHR27_Data_Figure_2.1.xlsx"
+    assert api.patch("/api/sources/whr", json={"url": url}).status_code == 200
+    db_session.refresh(src)
+    assert src.config == {"url": url}
+    assert src.needs_baseline is True and src.needs_baseline_at is not None
+    src.needs_baseline = False
+    src.needs_baseline_at = None
+    db_session.flush()
+    # the same link again changes nothing
+    assert api.patch("/api/sources/whr", json={"url": url}).status_code == 200
+    db_session.refresh(src)
+    assert src.needs_baseline is False
+    # null clears the override and is a change too
+    r = api.patch("/api/sources/whr", json={"url": None})
+    assert r.status_code == 200 and r.json()["url"] is None
+    db_session.refresh(src)
+    assert "url" not in (src.config or {})
+    assert src.needs_baseline is True and src.needs_baseline_at is not None
+
+
+def test_patch_url_supersedes_held_run(db_session, api):
+    from app.models import Run
+    src = _source(db_session, "whr")
+    held = Run(source_id=src.id, status="suspect_pending", trigger="schedule")
+    db_session.add(held)
+    db_session.flush()
+    url = "https://files.worldhappiness.report/WHR27_Data_Figure_2.1.xlsx"
+    assert api.patch("/api/sources/whr", json={"url": url}).status_code == 200
+    db_session.refresh(held)
+    assert held.status == "superseded"
+    assert held.error == "superseded by a change to the download link"
+
+
+@respx.mock
+def test_download_too_large_aborts(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.connectors.whr.MAX_FILE", 1000)
+    respx.get(DATA_PAGE).respond(200, text=(FX / "data-sharing.html").read_text())
+    respx.get(FILE_URL).respond(200, content=(FX / "figure.xlsx").read_bytes())
+    with httpx.Client() as client, pytest.raises(RuntimeError, match="larger than"):
+        Whr().download(client, tmp_path / "raw.zip", config={})
+    assert list(tmp_path.iterdir()) == []
+
+
+@respx.mock
+def test_page_too_large_aborts(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.connectors.whr.MAX_PAGE", 100)
+    respx.get(DATA_PAGE).respond(200, text=(FX / "data-sharing.html").read_text())
+    with httpx.Client() as client, pytest.raises(RuntimeError, match="larger than"):
+        Whr().download(client, tmp_path / "raw.zip", config={})
+
+
+def test_parse_bounds_member_size(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.connectors.whr.MAX_FILE", 1000)
+    with pytest.raises(ValueError, match="larger than"):
+        Whr().parse(_raw(tmp_path))
+
+
+@pytest.mark.parametrize("bad", ["7.5", "n/a", True, False])
+def test_value_must_be_a_number(tmp_path, bad):
+    def edit(wb):
+        wb.worksheets[0].cell(row=2, column=7).value = bad  # Explained by: Log GDP per capita
+    with pytest.raises(ValueError, match="'Explained by: Log GDP per capita'.*not a number"):
+        Whr().parse(_raw(tmp_path, _edited(edit)))
+
+
+def test_blank_string_value_is_missing(tmp_path):
+    def edit(wb):
+        wb.worksheets[0].cell(row=2, column=7).value = "  "
+    res = Whr().parse(_raw(tmp_path, _edited(edit)))
+    assert len(list(res.rows)) == len(list(Whr().parse(_raw(tmp_path)).rows)) - 1
+
+
+@pytest.mark.parametrize("bad", [
+    "https://files.worldhappiness.report/a\x01b.xlsx",
+    "https://files.worldhappiness.report/\u00e9.xlsx",
+    "https://files.worldhappiness.report/a\tb.xlsx",
+])
+def test_on_site_rejects_non_printable(bad):
+    from app.connectors.whr import _on_site
+    assert _on_site(bad) is False
+
+
+def test_send_turns_invalid_url_into_clean_error(monkeypatch):
+    from app.connectors import whr
+
+    def boom(*a, **k):
+        raise httpx.InvalidURL("bad url https://secret")
+    with httpx.Client() as client:
+        monkeypatch.setattr(client, "build_request", boom)
+        with pytest.raises(RuntimeError) as ei:
+            whr._send(client, FILE_URL)
+    assert str(ei.value) == "WHR request failed (InvalidURL)"
+
+
+def test_latest_link_prefers_highest_revision():
+    from app.connectors.whr import _latest_link
+    base = "https://files.worldhappiness.report/"
+    page = "".join(f'<a href="{base}{n}">x</a>' for n in (
+        "WHR25_Data_Figure_2.1v2.xlsx", "WHR25_Data_Figure_2.1v3.xlsx",
+        "WHR25_Data_Figure_2.1.xlsx", "WHR24_Data_Figure_2.1v9.xlsx"))
+    assert _latest_link(page, DATA_PAGE) == base + "WHR25_Data_Figure_2.1v3.xlsx"
+    page = "".join(f'<a href="{base}{n}">x</a>' for n in (
+        "WHR26_Data_Figure_2.1v10.xlsx", "WHR26_Data_Figure_2.1v9.xlsx"))
+    assert _latest_link(page, DATA_PAGE) == base + "WHR26_Data_Figure_2.1v10.xlsx"
+
+
+def _hops(n):
+    """FILE_URL redirects n times on site, then serves the file."""
+    urls = [FILE_URL] + [f"https://files.worldhappiness.report/h{i}.xlsx" for i in range(1, n + 1)]
+    for a, b in zip(urls, urls[1:]):
+        respx.get(a).respond(302, headers={"location": b})
+    respx.get(urls[-1]).respond(200, content=(FX / "figure.xlsx").read_bytes())
+
+
+@respx.mock
+def test_five_redirect_hops_are_followed(tmp_path):
+    _hops(5)
+    with httpx.Client() as client:
+        Whr().download(client, tmp_path / "raw.zip", config={"url": FILE_URL})
+    assert Whr().parse(tmp_path / "raw.zip").complete
+
+
+@respx.mock
+def test_six_redirect_hops_fail(tmp_path):
+    _hops(6)
+    with httpx.Client() as client, pytest.raises(RuntimeError, match="too many redirects"):
+        Whr().download(client, tmp_path / "raw.zip", config={"url": FILE_URL})
+
+
+@respx.mock
+def test_pipeline_format_change_fails_and_keeps_data(db_session, session_factory):
+    from sqlalchemy import select
+
+    from app.core import pipeline
+    from app.models import DataPoint, Run
+    src = _source(db_session, "whr")
+    respx.get(DATA_PAGE).respond(200, text=(FX / "data-sharing.html").read_text())
+    route = respx.get(FILE_URL).respond(200, content=(FX / "figure.xlsx").read_bytes())
+    first = pipeline.run_source(session_factory, "whr")
+    assert first.status == "baseline", first.error
+
+    def snapshot():
+        return sorted(db_session.execute(
+            select(DataPoint.indicator, DataPoint.country, DataPoint.period,
+                   DataPoint.value_hash).where(DataPoint.source_id == src.id)).all())
+    before = snapshot()
+    assert len(before) > 100
+
+    def edit(wb):
+        wb.worksheets[0].cell(row=1, column=4).value = "Ladder score"
+    route.respond(200, content=_edited(edit))
+    second = pipeline.run_source(session_factory, "whr")
+    assert second.status == "failed"
+    assert "lacks columns" in second.error
+    assert snapshot() == before
+    assert db_session.get(Run, second.id).removed in (None, 0)
