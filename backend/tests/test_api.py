@@ -79,7 +79,7 @@ def test_sources_list_shape(client, db_session, source):
                       "attribution", "incomplete", "noisy_targets", "last_success_at",
                       "credential_id", "credential_name", "credential_supported", "logins_needed",
                       "supports_series", "series", "default_series", "needs_key",
-                      "version", "default_version"}
+                      "version", "default_version", "url_supported", "url"}
     assert s["rows_tracked"] == 2
     assert s["changes_30d"] == 1
     assert s["failing_streak"] == 2

@@ -65,10 +65,11 @@ def _register() -> None:
     from app.connectors.sipri_milex import SipriMilex
     from app.connectors.ucdp_ged import UcdpGed
     from app.connectors.undp_hdr import UndpHdr
+    from app.connectors.whr import Whr
     from app.connectors.worldbank_wdi import WorldBankWDI
 
     for c in (WorldBankWDI(), ImfWeo(), SipriMilex(), SipriArmsTransfers(), UcdpGed(),
-              Acled(), Fred(), UndpHdr(), Owid()):
+              Acled(), Fred(), UndpHdr(), Owid(), Whr()):
         CONNECTORS[c.slug] = c
 
 

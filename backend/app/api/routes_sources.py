@@ -29,6 +29,9 @@ class SourcePatch(BaseModel):
     series: list | None = None
     # Sources with a dataset version only (UCDP GED): e.g. "27.1"; null resets to the default.
     version: str | None = None
+    # Sources with a download link override only (World Happiness Report): an https link on
+    # the source's own hosts; null goes back to finding the link on the source's data page.
+    url: str | None = None
 
 
 BUSY = "a check is running for this source; try again when it finishes"
@@ -83,7 +86,14 @@ def _serialise(source: Source, last_run: Run | None, last_change_at, rows_tracke
         # Sources with a dataset version (UCDP GED): the version in use and the default.
         "version": _version(source, connector) if default_version else None,
         "default_version": default_version,
+        # Sources with a download link override (WHR): the link set, or null for discovery.
+        "url_supported": _supports_url(connector),
+        "url": (source.config or {}).get("url") if _supports_url(connector) else None,
     }
+
+
+def _supports_url(connector) -> bool:
+    return callable(getattr(connector, "validate_override_url", None))
 
 
 def _default_version(connector) -> str | None:
@@ -213,6 +223,7 @@ def list_sources(access: str | None = None, session: Session = Depends(get_sessi
 KEY_CHANGE = "a key change"
 SERIES_CHANGE = "a change to the tracked series"
 VERSION_CHANGE = "a change to the dataset version"
+URL_CHANGE = "a change to the download link"
 
 
 @router.patch("/sources/{slug}")
@@ -240,6 +251,15 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
             raise HTTPException(422, "this source doesn't have a dataset version")
         if body.version is not None and not connector.VERSION_PATTERN.fullmatch(body.version):
             raise HTTPException(422, "the version must look like 26.1")
+    reurl = "url" in body.model_fields_set
+    if reurl:
+        if not _supports_url(connector):
+            raise HTTPException(422, "this source doesn't take a download link")
+        if body.url is not None:
+            try:
+                connector.validate_override_url(body.url)
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from None
     rekeys = False
     if "credential_id" in body.model_fields_set:
         if body.credential_id is not None:
@@ -252,7 +272,7 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
                 raise HTTPException(422, "a login can only be used by KPIs")
         rekeys = body.credential_id != source.credential_id
     keys_used = _supports_keys(session, source)
-    if not ((rekeys and keys_used) or reseries or reversion):  # a key it never sends changes nothing
+    if not ((rekeys and keys_used) or reseries or reversion or reurl):  # a key it never sends changes nothing
         _apply_source_patch(source, body)
         if "credential_id" in body.model_fields_set:
             source.credential_id = body.credential_id
@@ -287,6 +307,17 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
                 if config.get("version") != before:
                     # A held run was fetched from the other version.
                     _supersede_held(session, sid, reason=VERSION_CHANGE)
+            if reurl:
+                config = dict(source.config or {})
+                before = config.get("url")
+                if body.url is None:
+                    config.pop("url", None)
+                else:
+                    config["url"] = body.url
+                source.config = config
+                if config.get("url") != before:
+                    # A held run was fetched from the other file.
+                    _supersede_held(session, sid, reason=URL_CHANGE)
             if "credential_id" in body.model_fields_set \
                     and body.credential_id != source.credential_id:
                 source.credential_id = body.credential_id
@@ -301,6 +332,8 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
         out["series"] = curated.curated_series(source, connector.DEFAULT_SERIES)
     if _default_version(connector):
         out["version"] = _version(source, connector)
+    if _supports_url(connector):
+        out["url"] = (source.config or {}).get("url")
     return out
 
 
