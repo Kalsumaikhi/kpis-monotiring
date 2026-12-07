@@ -149,6 +149,20 @@ def _insert_changes(table: str, session: Session, source_id: int, run_id: int, c
     )
 
 
+# New keys go in through the (source_id, key_hash) unique constraint. A NOT EXISTS anti-join
+# against data_points here was planned as a nested loop with a seq scan whenever data_points'
+# stats said it was empty or small, so a multi-million-row baseline ran for hours. Staging has
+# one row per key_hash, so ON CONFLICT only skips keys already stored: the same rows as before.
+INSERT_NEW_SQL = """
+    INSERT INTO data_points (source_id, key_hash, dataset, indicator, country,
+        period, dims, value_num, value_text, value_hash)
+    SELECT :sid, s.key_hash, s.dataset, s.indicator, s.country, s.period, s.dims,
+        s.value_num, s.value_text, s.value_hash
+    FROM staging s
+    ON CONFLICT (source_id, key_hash) DO NOTHING
+"""
+
+
 def record_pending(session: Session, source_id: int, run_id: int, complete: bool,
                    exclude_indicators: Sequence[str] = ()) -> None:
     """Store a held run's would-be changes in pending_changes (data_points untouched)."""
@@ -177,20 +191,7 @@ def apply_diff(
         ),
         params,
     )
-    session.execute(
-        text(
-            """
-            INSERT INTO data_points (source_id, key_hash, dataset, indicator, country,
-                period, dims, value_num, value_text, value_hash)
-            SELECT :sid, s.key_hash, s.dataset, s.indicator, s.country, s.period, s.dims,
-                s.value_num, s.value_text, s.value_hash
-            FROM staging s
-            WHERE NOT EXISTS (SELECT 1 FROM data_points d
-                              WHERE d.source_id = :sid AND d.key_hash = s.key_hash)
-            """
-        ),
-        params,
-    )
+    session.execute(text(INSERT_NEW_SQL), params)
     if complete:
         # Excluded (baseline) indicators are deleted too when absent from the fetch: they are
         # intentionally not counted or recorded as changes.

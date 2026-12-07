@@ -117,7 +117,7 @@ def test_no_results_rate_limit_and_transport_errors(tmp_path):
     respx.get(QNA_URL).mock(return_value=httpx.Response(404, text="NoResultsFound"))
     respx.get(f"{BASE}/data/A%2CB/all").mock(return_value=httpx.Response(429))
     respx.get(f"{BASE}/data/A%2CC/all").mock(side_effect=httpx.ConnectError("boom"))
-    _raw, res = _run(tmp_path, [CLI, QNA, "A,B", "A,C"])
+    _raw, res = _run(tmp_path, [CLI, QNA, "A,C", "A,B"])
     w = res.warnings[0]
     assert w.startswith("incomplete: 3 of 4 series failed")
     assert f"{QNA} (no data for this key)" in w
@@ -163,3 +163,89 @@ def test_parse_rejects_raw_without_manifest(tmp_path):
         z.writestr("x.csv", "a")
     with pytest.raises(ValueError, match="manifest"):
         _conn().parse(raw)
+
+
+# --- review round 1 ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("sid", ["A,B/.", "A,B/.."])
+def test_dot_keys_are_rejected(sid):
+    with pytest.raises(ValueError):
+        split_id(sid)
+
+
+def test_weekly_default_schedule():
+    _m, _h, dom, month, dow = Oecd.default_cron.split()
+    assert (dom, month) == ("*", "*") and dow != "*"
+
+
+@respx.mock
+def test_rate_limit_stops_the_remaining_series(tmp_path):
+    respx.get(CLI_URL).mock(return_value=httpx.Response(200, content=_csv("cli.csv")))
+    respx.get(QNA_URL).mock(return_value=httpx.Response(429))
+    later = respx.get(url__startswith=f"{BASE}/data/A%2C").mock(
+        return_value=httpx.Response(200, content=_csv("naag.csv")))
+    _raw, res = _run(tmp_path, [CLI, QNA, "A,B", "A,C"])
+    assert not later.called
+    w = res.warnings[0]
+    assert w.startswith("incomplete: 3 of 4 series failed")
+    assert f"{QNA} (HTTP 429)" in w
+    assert "A,B (rate limited (skipped))" in w and "A,C (rate limited (skipped))" in w
+
+
+@respx.mock
+def test_name_without_an_indicator_dimension(tmp_path):
+    body = (b"DATAFLOW,REF_AREA,FREQ,TIME_PERIOD,OBS_VALUE\r\n"
+            b"X:DSD@DF_X(1.0),FRA,A,2024,1.5\r\n")
+    respx.get(f"{BASE}/data/OECD.X%2CDSD%40DF_X/all").mock(
+        return_value=httpx.Response(200, content=body))
+    _raw, res = _run(tmp_path, ["OECD.X,DSD@DF_X"])
+    assert [(m.code, m.name) for m in res.indicators] == [("OECD.X,DSD@DF_X", "DF_X")]
+
+
+@respx.mock
+def test_csv_error_is_a_series_failure(tmp_path):
+    header = _csv("cli.csv").splitlines(keepends=True)[0]
+    respx.get(CLI_URL).mock(return_value=httpx.Response(200, content=_csv("cli.csv")))
+    respx.get(QNA_URL).mock(return_value=httpx.Response(
+        200, content=header + b'"' + b"x" * 200_000 + b'"\r\n'))
+    _raw, res = _run(tmp_path, [CLI, QNA])
+    assert res.complete is False and res.warnings[0].startswith("incomplete: 1 of 2")
+    assert {r.dataset for r in res.rows} == {CLI}
+
+
+@pytest.fixture
+def piped(db_session, session_factory, monkeypatch):
+    from app.connectors import registry
+    from app.models import Source
+
+    src = Source(slug="oecd", name="OECD", area="economic", access="api",
+                 config={"series": [CLI, QNA]})
+    db_session.add(src)
+    db_session.flush()
+    monkeypatch.setitem(registry.CONNECTORS, "oecd", _conn())
+    return src, session_factory
+
+
+@respx.mock
+def test_pipeline_incomplete_run_removes_nothing(piped, db_session):
+    from sqlalchemy import func, select
+
+    from app.core import pipeline
+    from app.models import DataPoint
+
+    src, sf = piped
+    cli = respx.get(CLI_URL).mock(return_value=httpx.Response(200, content=_csv("cli.csv")))
+    qna = respx.get(QNA_URL).mock(return_value=httpx.Response(200, content=_csv("qna.csv")))
+    run = pipeline.run_source(sf, "oecd")
+    assert run.status == "baseline", run.error
+    count = select(func.count()).select_from(DataPoint).where(DataPoint.source_id == src.id)
+    assert db_session.scalar(count) == 15
+    # next check: CLI comes back with fewer rows, QNA fails -> incomplete, nothing removed
+    cli.mock(return_value=httpx.Response(200, content=b"".join(
+        _csv("cli.csv").splitlines(keepends=True)[:3])))
+    qna.mock(return_value=httpx.Response(500))
+    run = pipeline.run_source(sf, "oecd")
+    assert run.status != "failed", run.error
+    assert "incomplete: 1 of 2 series failed" in (run.error or "")
+    assert run.removed == 0
+    assert db_session.scalar(count) == 15

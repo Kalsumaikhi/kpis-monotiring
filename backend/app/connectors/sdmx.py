@@ -17,6 +17,11 @@ Canonical rows:
   prefix keeps indicator codes unique to one series, as the curated contract requires.
 - ``dims``: every other dimension except REF_AREA and TIME_PERIOD, plus the ``UNIT_MULT``
   attribute when present (10^n multiplier: a value is only comparable with its multiplier).
+  Because UNIT_MULT is part of the key, a change of multiplier alone (e.g. units to millions)
+  shows up as the old key removed and a new key added, not as an altered value; the other
+  attributes (OBS_STATUS, DECIMALS, BASE_PER, ...) are not stored.
+- Every malformed input (bad header, wrong field count, csv.Error) raises ValueError, which
+  the connector turns into a per-series failure.
 - Observations with an empty ``OBS_VALUE`` give no row.
 """
 
@@ -86,16 +91,22 @@ def _records(f: TextIO) -> tuple[Layout, Iterator[tuple[int, list[str]]]]:
         header = next(reader)
     except StopIteration:
         raise ValueError("SDMX-CSV is empty") from None
+    except csv.Error as e:
+        raise ValueError(f"SDMX-CSV header: {e}") from None
     lay = layout(header)
 
     def gen() -> Iterator[tuple[int, list[str]]]:
-        for line, rec in enumerate(reader, 2):
-            if not rec:
-                continue
-            if len(rec) != lay.width:
-                raise ValueError(f"SDMX-CSV line {line} has {len(rec)} fields, "
-                                 f"expected {lay.width}")
-            yield line, rec
+        line = 1
+        try:
+            for line, rec in enumerate(reader, 2):
+                if not rec:
+                    continue
+                if len(rec) != lay.width:
+                    raise ValueError(f"SDMX-CSV line {line} has {len(rec)} fields, "
+                                     f"expected {lay.width}")
+                yield line, rec
+        except csv.Error as e:  # e.g. a field over the csv module's size limit
+            raise ValueError(f"SDMX-CSV after line {line}: {e}") from None
 
     return lay, gen()
 

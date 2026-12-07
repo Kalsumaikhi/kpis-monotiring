@@ -20,7 +20,9 @@ Verified 2026-11-28 to 2026-12-02 (live requests):
   Nov 2024; read via search results, the page itself is behind a Cloudflare challenge) caps
   anonymous use at 60 data downloads per hour, with temporary blocks beyond that; an older copy
   says 20 queries per minute. No rate headers are sent. So the connector makes one request per
-  series, waits ``delay`` (4 s) between them, and a 429 is a series failure. Twenty default
+  series, waits ``delay`` (4 s) between them, and on the first 429 it stops: that series
+  fails as "HTTP 429" and every later one as "rate limited (skipped)" (an incomplete run).
+  Checked weekly by default (default_cron). Twenty default
   series stay well under 60/hour; avoid running the source many times within one hour.
 - Size: whole dataflows can be hundreds of MB (DF_KEI 460 MB, DF_RSOECD 650 MB with labels),
   so the defaults carry key filters for headline country-level series: about 110 MB and
@@ -61,6 +63,7 @@ MANIFEST = "manifest.json"
 _REF = re.compile(r"[A-Za-z0-9_.\-]+,[A-Za-z0-9_.@\-]+(?:,[0-9][0-9.]*)?")
 _KEY = re.compile(r"[A-Za-z0-9_+.*@\-]*")
 _CHUNK = 1 << 20
+RATE_LIMITED = "rate limited (skipped)"
 
 DEFAULT_SERIES: tuple[str, ...] = (
     # national accounts
@@ -94,7 +97,7 @@ DEFAULT_SERIES: tuple[str, ...] = (
 def split_id(series: str) -> tuple[str, str]:
     """(dataflow ref, key) of a series id; ValueError for a malformed id."""
     ref, _, key = series.partition("/")
-    if not _REF.fullmatch(ref) or not _KEY.fullmatch(key) or ".." in ref:
+    if not _REF.fullmatch(ref) or not _KEY.fullmatch(key) or ".." in ref or key in (".", ".."):
         raise ValueError("malformed id")
     return ref, key or "all"
 
@@ -146,6 +149,7 @@ class Oecd:
     raw_suffix = ".zip"
     DEFAULT_SERIES = DEFAULT_SERIES
     delay = 4.0  # seconds between requests (OECD rate limit)
+    default_cron = "13 5 * * 4"  # weekly: 20 downloads a check; most flows update monthly
 
     def download(self, client: httpx.Client, dest: Path, series: list[str]) -> None:
         failed: dict[str, str] = {}
@@ -153,10 +157,15 @@ class Oecd:
         part = dest.with_name(dest.name + ".part")
         try:
             with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+                limited = False
                 for i, s in enumerate(series):
+                    if limited:  # one 429: don't keep hitting a source that is blocking us
+                        failed[s] = RATE_LIMITED
+                        continue
                     if i and self.delay:
                         time.sleep(self.delay)
                     reason = _fetch(client, s, part)
+                    limited = reason == "HTTP 429"
                     if reason:
                         failed[s] = reason
                         continue
@@ -194,8 +203,8 @@ class Oecd:
                     failed[s] = "no observations"
                     continue
                 ok.append(s)
-                flow = split_id(s)[0].split(",")[1]
-                metas += [IndicatorMeta(code=c, name=f"{flow} {c.rpartition('|')[2]}".strip(),
+                flow = split_id(s)[0].split(",")[1].split("@")[-1]
+                metas += [IndicatorMeta(code=c, name=f"{flow} {c[len(s) + 1:]}".strip(),
                                         description=f"OECD dataflow {s}") for c in codes]
         result = ParseResult(rows=self._rows(raw, ok, members), complete=True,
                              indicators=metas)

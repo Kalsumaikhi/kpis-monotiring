@@ -138,3 +138,31 @@ def test_record_pending_excludes_indicators(db_session, source, run):
     stage_rows(db_session, [_ind("A", "1", 2), _ind("B", "1", 2), _ind("N", "1", 5)])
     record_pending(db_session, source.id, run.id, True, ["B", "N"])
     assert [(p.indicator, p.change_type) for p in db_session.scalars(select(PendingChange))] == [("A", "altered")]
+
+
+def test_baseline_insert_uses_on_conflict_not_an_anti_join(db_session, source, run):
+    # Review fix (Task 5): `INSERT ... WHERE NOT EXISTS (SELECT ... FROM data_points)` was
+    # planned as a nested-loop anti-join over data_points when its stats said "empty"; a 3M-row
+    # baseline then ran for hours. The insert must rely on the (source_id, key_hash) unique
+    # constraint instead.
+    from sqlalchemy import text
+
+    from app.core import diff
+
+    stage_rows(db_session, [row(f"C{i}", "2024", i) for i in range(50)])
+    plan = "\n".join(r[0] for r in db_session.execute(
+        text("EXPLAIN " + diff.INSERT_NEW_SQL), {"sid": source.id, "rid": run.id}))
+    assert "Conflict" in plan
+    assert "Nested Loop" not in plan and "Anti" not in plan
+
+
+def test_baseline_into_empty_data_points_is_fast(db_session, source, run):
+    n = 60_000
+    t = time.monotonic()
+    stage_rows(db_session, [row(f"C{i % 300}", str(1900 + i // 300), i) for i in range(n)])
+    apply_diff(db_session, source.id, run.id, complete=True, record_changes=False)
+    assert time.monotonic() - t < 60
+    assert db_session.scalar(select(func.count()).select_from(DataPoint)) == n
+    # a second apply of the same staging inserts nothing new (ON CONFLICT DO NOTHING)
+    apply_diff(db_session, source.id, run.id, complete=True, record_changes=False)
+    assert db_session.scalar(select(func.count()).select_from(DataPoint)) == n

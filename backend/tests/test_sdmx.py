@@ -87,3 +87,12 @@ def test_rows_short_line_raises():
 def test_indicator_codes():
     codes = sdmx.indicator_codes(io.StringIO(_read("cli.csv")), "S1")
     assert codes == {"S1|LI": 6, "S1|BCICP": 1}
+
+
+def test_csv_errors_become_value_errors():
+    header = _read("cli.csv").splitlines()[0]
+    text = header + "\n" + '"' + "x" * 200_000 + '"\n'
+    with pytest.raises(ValueError):
+        list(sdmx.rows(io.StringIO(text), "S1"))
+    with pytest.raises(ValueError):
+        sdmx.indicator_codes(io.StringIO(text), "S1")

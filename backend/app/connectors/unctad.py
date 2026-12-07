@@ -43,7 +43,6 @@ columns (``Flow``, ``Category``, ...), period = the first column's code.
 
 from __future__ import annotations
 
-import contextlib
 import csv
 import json
 import re
@@ -70,6 +69,7 @@ _REPORT = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,99}")
 _BLOB = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,199}")
 _CHUNK = 1 << 20
 ECONOMY = "Economy"
+MAX_UNPACKED = 2 << 30  # bytes per decompressed bulk file (largest default: about 150 MB)
 
 DEFAULT_SERIES: tuple[str, ...] = (
     "US.GDPTotal",                    # GDP total and per capita, annual
@@ -137,7 +137,9 @@ class _Layout:
 
 
 def _layout(header: list[str]) -> _Layout:
-    h = [c.lstrip("﻿") for c in header]
+    """Classify every column; one that fits no role raises (a format change fails the series
+    instead of being silently ignored)."""
+    h = [c.lstrip("\ufeff") for c in header]
     if ECONOMY not in h:
         raise ValueError("no Economy column (not a country-level report)")
     if not h or h[0] == ECONOMY:
@@ -148,6 +150,13 @@ def _layout(header: list[str]) -> _Layout:
                 or f"{c} Missing value" in names]
     if not measures:
         raise ValueError("no measure columns")
+    known = {h[0], f"{h[0]} Label", ECONOMY, f"{ECONOMY} Label"}
+    known |= {c for c, _ in dims} | {f"{c} Label" for c, _ in dims}
+    for c, _ in measures:
+        known |= {c, f"{c} Footnote", f"{c} Missing value"}
+    extra = [c for c in h if c not in known]
+    if extra:
+        raise ValueError(f"unexpected column {extra[0][:40]!r}")
     return _Layout(time=0, economy=h.index(ECONOMY), dims=dims, measures=measures, width=len(h))
 
 
@@ -156,38 +165,48 @@ def _records(path: Path) -> tuple[_Layout, Iterator[list[str]]]:
     reader = csv.reader(f)
     try:
         header = next(reader)
+        lay = _layout(header)
     except StopIteration:
         f.close()
         raise ValueError("empty CSV") from None
-    try:
-        lay = _layout(header)
+    except csv.Error as e:
+        f.close()
+        raise ValueError(f"CSV header: {e}") from None
     except ValueError:
         f.close()
         raise
 
     def gen() -> Iterator[list[str]]:
+        line = 1
         with f:
-            for line, rec in enumerate(reader, 2):
-                if not rec:
-                    continue
-                if len(rec) != lay.width:
-                    raise ValueError(f"CSV line {line} has {len(rec)} fields, "
-                                     f"expected {lay.width}")
-                yield rec
+            try:
+                for line, rec in enumerate(reader, 2):
+                    if not rec:
+                        continue
+                    if len(rec) != lay.width:
+                        raise ValueError(f"CSV line {line} has {len(rec)} fields, "
+                                         f"expected {lay.width}")
+                    yield rec
+            except csv.Error as e:  # e.g. a field over the csv module's size limit
+                raise ValueError(f"CSV after line {line}: {e}") from None
 
     return lay, gen()
 
 
-@contextlib.contextmanager
-def _extracted(z: zipfile.ZipFile, member: str) -> Iterator[Path]:
-    with tempfile.TemporaryDirectory(prefix="unctad-") as d:
-        src, out = Path(d) / "in.7z", Path(d) / "out.csv"
+def _extract(z: zipfile.ZipFile, member: str, work: Path, n: int) -> Path:
+    """Decompress one raw-file member into ``work`` (once per parse); the CSV path."""
+    src, out = work / f"{n}.7z", work / f"{n}.csv"
+    try:
         with z.open(member) as fin, open(src, "wb") as fout:
             while chunk := fin.read(_CHUNK):
                 fout.write(chunk)
-        extract_single(src, out)
-        src.unlink()
-        yield out
+        extract_single(src, out, max_size=MAX_UNPACKED)
+    except ValueError:
+        out.unlink(missing_ok=True)
+        raise
+    finally:
+        src.unlink(missing_ok=True)
+    return out
 
 
 def _country(code: str) -> str:
@@ -257,6 +276,18 @@ class Unctad:
                       "members": members}
 
     def parse(self, raw: Path) -> ParseResult:
+        # Each member is decompressed once into a work directory that lives until the rows
+        # have been read (the scan and the rows both use it); it is removed at the end of the
+        # rows, on any error here, or when the result is dropped unread.
+        work = tempfile.TemporaryDirectory(prefix="unctad-")
+        try:
+            result = self._parse(raw, Path(work.name), work)
+        except BaseException:
+            work.cleanup()
+            raise
+        return result
+
+    def _parse(self, raw: Path, workdir: Path, work) -> ParseResult:
         with zipfile.ZipFile(raw) as z:
             if MANIFEST not in z.namelist():
                 raise ValueError("UNCTAD raw file has no manifest")
@@ -265,8 +296,9 @@ class Unctad:
             failed: dict[str, str] = dict(manifest["failed"])
             reports: dict[str, dict] = manifest["reports"]
             names = set(z.namelist())
-            ok: list[str] = []
+            ok: dict[str, list[Path]] = {}
             metas: list[IndicatorMeta] = []
+            n = 0
             for s in series:
                 if s in failed:
                     continue
@@ -275,53 +307,60 @@ class Unctad:
                 if not members or not set(members) <= names:
                     failed[s] = "missing from raw file"
                     continue
+                paths: list[Path] = []
                 try:
-                    measures, count = self._scan(z, members)
+                    for m in members:
+                        n += 1
+                        paths.append(_extract(z, m, workdir, n))
+                    measures, count = self._scan(paths)
                 except ValueError as e:
+                    for p in paths:
+                        p.unlink(missing_ok=True)
                     failed[s] = str(e)
                     continue
                 if not count:
                     failed[s] = "no observations"
                     continue
-                ok.append(s)
+                ok[s] = paths
                 title = info.get("title") or s
                 desc = f"UNCTADstat report {s}"
                 if info.get("published"):
                     desc += f" (published {info['published'][:10]})"
                 metas += [IndicatorMeta(code=f"{s}|{m}", name=f"{title}: {m}", unit=m,
                                         description=desc) for m in measures]
-        result = ParseResult(rows=self._rows(raw, ok, reports), complete=True, indicators=metas)
+        result = ParseResult(rows=self._rows(ok, work), complete=True, indicators=metas)
         return curated.apply_series_failures(result, failed, series)
 
     @staticmethod
-    def _scan(z: zipfile.ZipFile, members: list[str]) -> tuple[list[str], int]:
+    def _scan(paths: list[Path]) -> tuple[list[str], int]:
         """Measures with at least one value (first-seen order) and the value count; a full
         pass that checks every line, so a malformed file fails before any row is used."""
         seen: dict[str, None] = {}
         count = 0
-        for m in members:
-            with _extracted(z, m) as path:
-                lay, recs = _records(path)
-                for rec in recs:
-                    for name, i in lay.measures:
-                        if rec[i].strip():
-                            seen.setdefault(name)
-                            count += 1
+        for path in paths:
+            lay, recs = _records(path)
+            for rec in recs:
+                for name, i in lay.measures:
+                    if rec[i].strip():
+                        seen.setdefault(name)
+                        count += 1
         return list(seen), count
 
-    def _rows(self, raw: Path, ok: list[str], reports: dict[str, dict]) -> Iterator[RawRow]:
-        with zipfile.ZipFile(raw) as z:
-            for s in ok:
-                for m in reports[s]["members"]:
-                    with _extracted(z, m) as path:
-                        lay, recs = _records(path)
-                        for rec in recs:
-                            country = _country(rec[lay.economy])
-                            period = rec[lay.time]
-                            dims = {c: rec[i] for c, i in lay.dims}
-                            for name, i in lay.measures:
-                                value = rec[i].strip()
-                                if value:
-                                    yield RawRow(dataset=s, indicator=f"{s}|{name}",
-                                                 country=country, period=period, value=value,
-                                                 dims=dims)
+    @staticmethod
+    def _rows(ok: dict[str, list[Path]], work) -> Iterator[RawRow]:
+        try:
+            for s, paths in ok.items():
+                for path in paths:
+                    lay, recs = _records(path)
+                    for rec in recs:
+                        country = _country(rec[lay.economy])
+                        period = rec[lay.time]
+                        dims = {c: rec[i] for c, i in lay.dims}
+                        for name, i in lay.measures:
+                            value = rec[i].strip()
+                            if value:
+                                yield RawRow(dataset=s, indicator=f"{s}|{name}",
+                                             country=country, period=period, value=value,
+                                             dims=dims)
+        finally:
+            work.cleanup()
