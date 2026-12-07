@@ -1,0 +1,60 @@
+{
+ "hints": [],
+ "records": [
+  {
+   "indicatorId": "HEXPCSTPPPCAP.HER.PU",
+   "geoUnit": "FRA",
+   "year": 2022,
+   "value": 157.86547,
+   "magnitude": null,
+   "qualifier": null
+  },
+  {
+   "indicatorId": "HEXPCSTPPPCAP.HER.PU",
+   "geoUnit": "FRA",
+   "year": 2023,
+   "value": 117.3667,
+   "magnitude": null,
+   "qualifier": null
+  },
+  {
+   "indicatorId": "HEXPCSTPPPCAP.HER.PU",
+   "geoUnit": "CAN",
+   "year": 2023,
+   "value": 218.22437,
+   "magnitude": null,
+   "qualifier": null
+  },
+  {
+   "indicatorId": "HEXPCSTPPPCAP.HER.PU",
+   "geoUnit": "CAN",
+   "year": 2024,
+   "value": 212.26366,
+   "magnitude": null,
+   "qualifier": null
+  }
+ ],
+ "indicatorMetadata": [
+  {
+   "indicatorCode": "HEXPCSTPPPCAP.HER.PU",
+   "name": "Total per capita public expenditure on cultural and natural heritage (constant PPP$ - 2017)",
+   "theme": "CULTURE",
+   "lastDataUpdate": "02/09/2026",
+   "lastDataUpdateDescription": "November 2026 Data Release",
+   "glossaryTerms": [],
+   "disaggregations": [],
+   "dataAvailability": {
+    "totalRecordCount": 271,
+    "timeLine": {
+     "min": 2017,
+     "max": 2024
+    },
+    "geoUnits": {
+     "types": [
+      "NATIONAL"
+     ]
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,20 @@
+{
+ "@odata.context": "https://ghoapi.azureedge.net/api/$metadata#Indicator",
+ "value": [
+  {
+   "IndicatorCode": "MDG_0000000007",
+   "IndicatorName": "Under-five mortality rate (probability of dying by age 5 per 1000 live births)",
+   "Language": "EN"
+  },
+  {
+   "IndicatorCode": "UHC_INDEX_REPORTED",
+   "IndicatorName": "UHC Service Coverage Index (SDG 3.8.1)",
+   "Language": "EN"
+  },
+  {
+   "IndicatorCode": "WHOSIS_000001",
+   "IndicatorName": "Life expectancy at birth (years)",
+   "Language": "EN"
+  }
+ ]
+}

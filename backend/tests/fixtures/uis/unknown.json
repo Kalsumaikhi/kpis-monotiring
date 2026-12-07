@@ -1,0 +1,10 @@
+{
+ "hints": [
+  {
+   "code": "UIS::HINT::001",
+   "message": "The indicator could not be found, NOPE.XYZ"
+  }
+ ],
+ "records": [],
+ "indicatorMetadata": []
+}
