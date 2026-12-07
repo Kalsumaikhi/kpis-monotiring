@@ -1,0 +1,14 @@
+{
+ "slug": "gdp-per-capita-worldbank",
+ "title": "GDP per capita",
+ "dimensions": [
+  {
+   "property": "y",
+   "variableId": 1294305
+  },
+  {
+   "property": "color",
+   "variableId": 900801
+  }
+ ]
+}

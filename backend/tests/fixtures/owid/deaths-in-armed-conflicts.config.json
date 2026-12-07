@@ -1,0 +1,30 @@
+{
+ "slug": "deaths-in-armed-conflicts",
+ "title": "Deaths in armed conflicts",
+ "dimensions": [
+  {
+   "display": {
+    "name": "High estimate",
+    "color": "#c3aea6"
+   },
+   "property": "y",
+   "variableId": 1269989
+  },
+  {
+   "display": {
+    "name": "Best estimate",
+    "color": "#b13507"
+   },
+   "property": "y",
+   "variableId": 1269974
+  },
+  {
+   "display": {
+    "name": "Low estimate",
+    "color": "#c3aea6"
+   },
+   "property": "y",
+   "variableId": 1270013
+  }
+ ]
+}

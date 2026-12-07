@@ -1,0 +1,52 @@
+{
+ "chart": {
+  "title": "Share of population living in extreme poverty",
+  "note": "This data is expressed in international-$ at 2021 prices. Depending on the country and year, it relates to income (measured after taxes and benefits) or to consumption, per capita.",
+  "citation": "World Bank Poverty and Inequality Platform (2026)",
+  "originalChartUrl": "https://ourworldindata.org/grapher/share-of-population-in-extreme-poverty?v=1&csvType=full&useColumnShortNames=true"
+ },
+ "columns": {
+  "headcount_ratio__ppp_version_2021__poverty_line_300__welfare_type_income_or_consumption__table_income_or_consumption_consolidated__survey_comparability_no_spells": {
+   "titleShort": "Share of population in poverty ($3 a day)",
+   "titleLong": "Share of population in poverty ($3 a day)",
+   "shortUnit": "%",
+   "unit": "%",
+   "timespan": "1963-2026",
+   "type": "Numeric",
+   "owidVariableId": 1317781,
+   "shortName": "headcount_ratio__ppp_version_2021__poverty_line_300__welfare_type_income_or_consumption__table_income_or_consumption_consolidated__survey_comparability_no_spells",
+   "lastUpdated": "2026-09-22",
+   "nextUpdate": "2027-03-21",
+   "citationShort": "World Bank Poverty and Inequality Platform (2026) – with major processing by Our World in Data",
+   "fullMetadata": "https://api.ourworldindata.org/v1/indicators/1317781.metadata.json"
+  },
+  "population_historical": {
+   "titleShort": "Population",
+   "titleLong": "Population",
+   "shortUnit": "",
+   "unit": "people",
+   "timespan": "-10000-2023",
+   "type": "Integer",
+   "owidVariableId": 953903,
+   "shortName": "population_historical",
+   "lastUpdated": "2024-07-15",
+   "nextUpdate": "2026-12-15",
+   "citationShort": "HYDE (2023); Gapminder (2022); UN WPP (2024) – with major processing by Our World in Data",
+   "fullMetadata": "https://api.ourworldindata.org/v1/indicators/953903.metadata.json"
+  },
+  "owid_region": {
+   "titleShort": "World region according to OWID",
+   "titleLong": "World region according to OWID",
+   "unit": "",
+   "timespan": "2023-2023",
+   "type": "Continent",
+   "owidVariableId": 900801,
+   "shortName": "owid_region",
+   "lastUpdated": "2023-01-01",
+   "citationShort": "Our World in Data",
+   "fullMetadata": "https://api.ourworldindata.org/v1/indicators/900801.metadata.json"
+  }
+ },
+ "dateDownloaded": "2026-12-02",
+ "activeFilters": {}
+}

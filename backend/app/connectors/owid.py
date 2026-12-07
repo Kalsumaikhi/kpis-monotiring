@@ -7,6 +7,11 @@ Verified 2026-12-02 on ourworldindata.org:
   to a few MB per chart). An unknown slug answers 404 (JSON body); a renamed chart answers
   301 to its new slug (sometimes with view options in the query), which is followed while
   it stays on https://ourworldindata.org.
+- <slug>.config.json: the grapher config; ``dimensions`` lists each variableId with its
+  role (``y``, ``x``, ``size``, ``color``). Only y variables are imported, so scatter charts
+  don't bring their companion columns (e.g. population on the extreme-poverty chart).
+  Multi-dimensional charts (e.g. gini-coefficient-wb) answer 404 here; then every value
+  column is kept.
 - CSV with short column names: ``entity,code,year,<column short names...>`` (``day``
   instead of ``year`` for daily charts). ``code`` is ISO3 for countries; OWID's own codes
   are ``OWID_*`` (OWID_WRL World, OWID_KOS Kosovo, income groups OWID_HIC..., historical
@@ -20,15 +25,26 @@ Verified 2026-12-02 on ourworldindata.org:
   per-indicator metadata https://api.ourworldindata.org/v1/indicators/<id>.metadata.json
   carries ``nonRedistributable`` and ``origins[].license.name`` (e.g. "CC BY 4.0", "CC0",
   "CC BY 3.0 IGO", but also "SIPRI Terms and Conditions", "World Happiness Report - Data
-  sharing policy", "CC BY-NC-SA 3.0 IGO", "© International Monetary Fund"). The connector
-  reads it for every column: a non-redistributable column is skipped (a chart with only
-  such columns fails as "not redistributable"), and the licence names go in the
-  indicator's description. DEFAULT_SERIES only holds charts whose origins are all CC BY,
-  CC0 or CC BY 3.0 IGO.
+  sharing policy", "JSTOR terms", "CC BY-NC-SA 3.0 IGO", "© International Monetary
+  Fund"); the restrictive ones were seen with ``nonRedistributable: false``. Per column:
+  - ``nonRedistributable`` true: the column is skipped (with a run warning);
+  - any licence name with restrictive terms (NC, ND, SIPRI, ©/copyright, "terms",
+    "policy"): skipped, with a run warning naming chart and column;
+  - flag false otherwise: imported;
+  - flag absent or not a bool: imported only if there are origins and every licence name
+    is open (CC BY*, CC0, public domain); otherwise the chart fails as "licence unknown"
+    (the run is incomplete, nothing is removed).
+  A chart left with no column fails with the reason that removed them. Licence names go
+  in the indicator description. DEFAULT_SERIES only holds charts whose origins are all
+  CC BY, CC0 or CC BY 3.0 IGO.
+- Errors: 429 and 5xx are retried once after Retry-After (seconds, at most 30; else
+  RETRY_PAUSE). After that a 5xx fails only that chart; a 429 or a transport error fails
+  the run.
 - robots.txt allows everything (only a Sitemap line). Update cadence varies per chart
   (metadata nextUpdate; often yearly).
 - DEFAULT_SERIES: each slug checked live (CSV and metadata 200, licences as above) on
-  2026-12-02; economic, social, conflict/military and political charts.
+  2026-12-02; economic, social, conflict/military and political charts, hence area
+  "mixed" (spec §3).
 
 Rows: dataset = chart slug; indicator = "<slug>:<column short name>" (several charts share
 columns such as population_historical, and an indicator code must belong to one series);
@@ -67,6 +83,9 @@ SPECIAL_CODES = {"OWID_WRL": "World", "OWID_KOS": "XKX"}
 MAX_REDIRECTS = 5
 _SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _ISO3 = re.compile(r"^[A-Z]{3}$")
+_RESTRICTIVE = re.compile(r"\bNC\b|\bND\b|sipri|©|copyright|\bterms\b|\bpolicy\b", re.I)
+_OPEN = re.compile(r"^\s*(CC[ -]?BY\b|CC0\b|public domain\b)", re.I)
+RETRY_CAP = 30.0
 
 
 class _SeriesFailed(Exception):
@@ -76,7 +95,7 @@ class _SeriesFailed(Exception):
 class Owid:
     slug = "owid"
     name = "Our World in Data"
-    area = "social"
+    area = "mixed"
     access = "url"
     raw_suffix = ".zip"
     attribution = ("Source: Our World in Data (CC BY 4.0) and the original data providers "
@@ -113,12 +132,14 @@ class Owid:
         "share-of-women-in-parliament",
     )
     PAUSE = 0.5  # seconds before each request
+    RETRY_PAUSE = 5.0  # seconds before the one retry of a 429/5xx without Retry-After
 
     # --- download ------------------------------------------------------------------------
 
     def download(self, client: httpx.Client, dest: Path, series: list[str]) -> None:
         charts: dict[str, dict] = {}
         failed: dict[str, str] = {}
+        self._licences: dict[int, dict] = {}  # per run, by variable id
         part = dest.with_name(dest.name + ".part")
         try:
             with tempfile.TemporaryDirectory(dir=dest.parent) as tmp, \
@@ -154,32 +175,81 @@ class Owid:
         chart = meta.get("chart") if isinstance(meta.get("chart"), dict) else {}
         if not isinstance(cols, dict):
             raise _SeriesFailed("metadata without columns")
-        out: list[dict] = []
-        skipped = 0
+        wanted: list[tuple[str, dict, int]] = []
         for short, c in cols.items():
             if not isinstance(c, dict) or c.get("type") not in VALUE_TYPES:
                 continue
             vid = c.get("owidVariableId")
             if not isinstance(vid, int) or isinstance(vid, bool):
                 raise _SeriesFailed(f"column {short[:30]} has no variable id")
-            try:
-                full = self._json(client, f"{API}/{vid}.metadata.json", None,
-                                  not_found="HTTP 404")
-            except _SeriesFailed as e:
-                raise _SeriesFailed(f"licence check failed ({e})") from None
-            if full.get("nonRedistributable") is not False:
-                skipped += 1
+            wanted.append((short, c, vid))
+        ys = self._y_variables(client, slug)
+        if ys is not None:
+            wanted = [w for w in wanted if w[2] in ys]
+        out: list[dict] = []
+        skipped: list[dict] = []
+        for short, c, vid in wanted:
+            licences, problem = self._licence(client, vid)
+            if problem is not None:
+                skipped.append({"short": short, "reason": problem})
                 continue
-            licences = sorted({str(o["license"]["name"]).strip()
-                               for o in full.get("origins") or []
-                               if isinstance(o, dict) and isinstance(o.get("license"), dict)
-                               and o["license"].get("name")})
             out.append({"short": short, "title": c.get("titleShort") or c.get("titleLong"),
                         "unit": c.get("unit") or None, "citation": c.get("citationShort"),
                         "updated": c.get("lastUpdated"), "licences": licences})
         if not out:
-            raise _SeriesFailed("not redistributable" if skipped else "no data columns")
-        return {"title": chart.get("title"), "columns": out}
+            if not skipped:
+                raise _SeriesFailed("no data columns")
+            causes = {k["reason"].split(":", 1)[0] for k in skipped}
+            raise _SeriesFailed(causes.pop() if len(causes) == 1 else "no usable columns ("
+                                + ", ".join(sorted(causes)) + ")")
+        return {"title": chart.get("title"), "columns": out, "skipped": skipped}
+
+    def _y_variables(self, client: httpx.Client, slug: str) -> set[int] | None:
+        """The chart's y variable ids from its config, or None (keep every column) when the
+        chart has no config (404, multi-dimensional charts) or it can't be read."""
+        try:
+            config = self._json(client, self._url(slug, "config.json"), None,
+                                not_found="no config")
+        except _SeriesFailed as e:
+            if str(e) == "no config" or str(e).startswith(("HTML page", "not JSON", "not a")):
+                return None
+            raise
+        dims = config.get("dimensions")
+        if not isinstance(dims, list):
+            return None
+        ys = {d["variableId"] for d in dims if isinstance(d, dict) and d.get("property") == "y"
+              and isinstance(d.get("variableId"), int)}
+        return ys or None
+
+    def _licence(self, client: httpx.Client, vid: int) -> tuple[list[str], str | None]:
+        """(licence names, None) for a usable column, or (names, skip reason). Raises
+        _SeriesFailed("licence unknown") when the flag is missing and the licences aren't
+        all open."""
+        if vid not in self._licences:
+            try:
+                self._licences[vid] = self._json(client, f"{API}/{vid}.metadata.json", None,
+                                                 not_found="HTTP 404")
+            except _SeriesFailed as e:
+                raise _SeriesFailed(f"licence check failed ({e})") from None
+        full = self._licences[vid]
+        names = sorted({str(o["license"]["name"]).strip()
+                        for o in full.get("origins") or []
+                        if isinstance(o, dict) and isinstance(o.get("license"), dict)
+                        and o["license"].get("name")})
+        flag = full.get("nonRedistributable")
+        if flag is True:
+            return names, "not redistributable"
+        restrictive = [n for n in names if _RESTRICTIVE.search(n)]
+        if restrictive:
+            return names, "restrictive licence: " + ", ".join(restrictive)
+        if flag is not False:
+            origins = full.get("origins")
+            every_named = isinstance(origins, list) and bool(origins) and all(
+                isinstance(o, dict) and isinstance(o.get("license"), dict)
+                and o["license"].get("name") for o in origins)
+            if not (every_named and all(_OPEN.match(n) for n in names)):
+                raise _SeriesFailed("licence unknown")
+        return names, None
 
     def _json(self, client: httpx.Client, url: str, params: dict | None,
               not_found: str = "unknown chart") -> dict:
@@ -197,8 +267,11 @@ class Owid:
     def _fetch(self, client: httpx.Client, url: str, params: dict | None,
                dest: Path | None, not_found: str = "unknown chart") -> bytes:
         """GET following on-site redirects. With dest, streams the body there and returns
-        b"". Raises _SeriesFailed for this chart, RuntimeError for the whole run."""
-        for _ in range(MAX_REDIRECTS + 1):
+        b"". A 429 or 5xx is retried once. Raises _SeriesFailed for this chart,
+        RuntimeError for the whole run."""
+        retried = False
+        hops = 0
+        while True:
             if self.PAUSE:
                 time.sleep(self.PAUSE)
             try:
@@ -206,31 +279,44 @@ class Owid:
                                    follow_redirects=False) as resp:
                     status = resp.status_code
                     if status in (301, 302, 303, 307, 308):
+                        hops += 1
+                        if hops > MAX_REDIRECTS:
+                            raise _SeriesFailed("too many redirects")
                         url = urljoin(str(resp.url), resp.headers.get("location", ""))
                         params = None  # the Location carries the query
                         parts = urlsplit(url)
                         if parts.scheme != "https" or parts.hostname not in HOSTS:
                             raise _SeriesFailed("redirect off site")
                         continue
-                    if status == 404:
-                        raise _SeriesFailed(not_found)
                     if status == 429 or status >= 500:
-                        raise RuntimeError(f"OWID HTTP {status}")
-                    if status != 200:
+                        if not retried:
+                            retried = True
+                            wait = _retry_after(resp.headers.get("retry-after"),
+                                                self.RETRY_PAUSE)
+                        elif status == 429:
+                            raise RuntimeError(f"OWID HTTP {status}")
+                        else:
+                            raise _SeriesFailed(f"HTTP {status}")
+                    elif status == 404:
+                        raise _SeriesFailed(not_found)
+                    elif status != 200:
                         raise _SeriesFailed(f"HTTP {status}")
-                    if dest is None:
+                    elif dest is None:
                         return resp.read()
-                    with open(dest, "wb") as f:
-                        for chunk in resp.iter_bytes(1 << 20):
-                            f.write(chunk)
-                    return b""
+                    else:
+                        with open(dest, "wb") as f:
+                            for chunk in resp.iter_bytes(1 << 20):
+                                f.write(chunk)
+                        return b""
             except httpx.HTTPError as e:
                 raise RuntimeError(f"OWID request failed ({type(e).__name__})") from None
-        raise _SeriesFailed("too many redirects")
+            time.sleep(wait)
 
     # --- parse ---------------------------------------------------------------------------
 
     def parse(self, raw: Path) -> ParseResult:
+        """Validates one chart at a time; rows are read again, chart by chart, from the zip
+        as they are consumed, so at most one chart's CSV is in memory."""
         try:
             z = zipfile.ZipFile(raw)
         except zipfile.BadZipFile:
@@ -247,42 +333,59 @@ class Owid:
                 raise ValueError("not an OWID raw file (bad manifest)")
             series = [str(s) for s in manifest["series"]]
             failed = {str(k): str(v) for k, v in manifest["failed"].items()}
-            texts: dict[str, str] = {}
+            members = set(z.namelist())
+            plans: list[tuple[str, str, list[tuple[int, str]], int, int]] = []
+            metas: list[IndicatorMeta] = []
+            updated: list[str] = []
+            warnings: list[str] = []
             for slug in series:
-                entry = manifest["charts"].get(slug)
                 if slug in failed:
                     continue
-                if not isinstance(entry, dict) or entry.get("member") not in z.namelist():
+                entry = manifest["charts"].get(slug)
+                if not isinstance(entry, dict) or entry.get("member") not in members:
                     failed[slug] = "missing from raw file"
                     continue
-                texts[slug] = z.read(entry["member"]).decode("utf-8-sig", errors="replace")
-
-        plans: list[tuple[str, list[tuple[int, str]], int, int, str]] = []
-        metas: list[IndicatorMeta] = []
-        updated: list[str] = []
-        for slug in series:
-            if slug not in texts:
-                continue
-            entry = manifest["charts"][slug]
-            try:
-                cols, code_i, period_i = _plan(texts[slug], entry["columns"])
-            except _SeriesFailed as e:
-                failed[slug] = str(e)
-                continue
-            if not any(True for _ in _rows(slug, texts[slug], cols, code_i, period_i)):
-                failed[slug] = "no rows"
-                continue
-            plans.append((slug, cols, code_i, period_i, texts[slug]))
-            metas.extend(_meta(slug, entry))
-            updated += [str(c["updated"]) for c in entry["columns"] if c.get("updated")]
+                text = _member_text(z, entry["member"])
+                try:
+                    cols, code_i, period_i = _plan(text, entry["columns"])
+                except _SeriesFailed as e:
+                    failed[slug] = str(e)
+                    continue
+                if next(_rows(slug, text, cols, code_i, period_i), None) is None:
+                    failed[slug] = "no rows"
+                    continue
+                plans.append((slug, entry["member"], cols, code_i, period_i))
+                metas.extend(_meta(slug, entry))
+                updated += [str(c["updated"]) for c in entry["columns"] if c.get("updated")]
+                warnings += [f"{slug}: column {k['short']} skipped ({k['reason']})"
+                             for k in entry.get("skipped") or []]
 
         result = ParseResult(
-            rows=(r for p in plans for r in _rows(p[0], p[4], p[1], p[2], p[3])),
+            rows=_all_rows(Path(raw), plans),
             complete=True,
             indicators=metas,
             vintage=f"Our World in Data (latest update {max(updated)})" if updated else None,
+            warnings=warnings,
         )
         return curated.apply_series_failures(result, failed, series)
+
+
+def _member_text(z: zipfile.ZipFile, member: str) -> str:
+    return z.read(member).decode("utf-8-sig", errors="replace")
+
+
+def _all_rows(raw: Path, plans: list) -> Iterator[RawRow]:
+    with zipfile.ZipFile(raw) as z:
+        for slug, member, cols, code_i, period_i in plans:
+            yield from _rows(slug, _member_text(z, member), cols, code_i, period_i)
+
+
+def _retry_after(value: str | None, default: float) -> float:
+    try:
+        wait = float(value) if value is not None else default
+    except ValueError:  # an HTTP date: use the default
+        wait = default
+    return min(max(wait, 0.0), RETRY_CAP)
 
 
 def _plan(text: str, columns: list[dict]) -> tuple[list[tuple[int, str]], int, int]:
