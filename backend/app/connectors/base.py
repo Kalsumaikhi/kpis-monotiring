@@ -84,6 +84,13 @@ class Connector(Protocol):
     # existing row keeps its own.
     # Optional: `attribution_needs_vintage: bool = False`: the dashboard shows the attribution
     # with the latest applied run's vintage, as "<attribution> (<vintage>)".
+    # Optional: `baseline_on_new_vintage: bool = False`: for a source whose releases restate
+    # past values (a new data version revises the whole back series). When the parsed vintage
+    # is not None and differs from the vintage of the source's previous applied run (ok,
+    # no_change or baseline), the run is stored as a silent baseline: no changes, no change
+    # alerts, the warning "new release <vintage>: values restated, stored as a baseline", and
+    # the usual guard against a short fetch (deletions over the safety limit are skipped).
+    # Per run only: Source.needs_baseline is not touched. Not applied with force_hold.
     # Optional: `DEFAULT_SERIES: tuple[str, ...]` makes the connector a curated portal whose
     # download takes `series=`; see app/connectors/curated.py for that contract.
 

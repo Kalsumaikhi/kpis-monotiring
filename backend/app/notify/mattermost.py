@@ -9,7 +9,7 @@ from __future__ import annotations
 import httpx
 
 from app.config import get_settings
-from app.core.pipeline import SKIPPED_DELETIONS
+from app.core.pipeline import NEW_RELEASE, SKIPPED_DELETIONS
 from app.models import Run, Source
 
 _TIMEOUT_SECONDS = 10
@@ -54,6 +54,10 @@ def format_run_message(
     if note and run.status in ("ok", "no_change", "baseline"):
         blocks.append(f":warning: **{source.name}** — incomplete fetch: "
                       f"{_no_mentions(note[:_MAX_ERROR_CHARS])}")
+    release = _baseline_note(run, NEW_RELEASE)
+    if release:
+        blocks.append(f":information_source: **{source.name}** — "
+                      f"{_no_mentions(release[:_MAX_ERROR_CHARS])}")
     skipped = _skipped_deletions(run)
     if skipped:
         blocks.append(f":warning: **{source.name}** — {_no_mentions(skipped[:_MAX_ERROR_CHARS])}")
@@ -70,10 +74,15 @@ def format_run_message(
 
 def _skipped_deletions(run) -> str | None:
     """The key baseline's "skipped deletions" warning, if this baseline run has one."""
+    return _baseline_note(run, SKIPPED_DELETIONS)
+
+
+def _baseline_note(run, prefix: str) -> str | None:
+    """The warning of this baseline run that starts with `prefix`, if any."""
     if run.status != "baseline":
         return None
     for part in (run.error or "").split("; "):
-        if part.startswith(SKIPPED_DELETIONS):
+        if part.startswith(prefix):
             return part
     return None
 

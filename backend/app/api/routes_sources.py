@@ -305,8 +305,11 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
                     config["version"] = body.version
                 source.config = config
                 if config.get("version") != before:
-                    # A held run was fetched from the other version.
+                    # A held run was fetched from the other version, and the next run's data
+                    # is another release: it is stored as a silent baseline.
                     _supersede_held(session, sid, reason=VERSION_CHANGE)
+                    source.needs_baseline = True
+                    source.needs_baseline_at = func.clock_timestamp()
             if reurl:
                 config = dict(source.config or {})
                 before = config.get("url")

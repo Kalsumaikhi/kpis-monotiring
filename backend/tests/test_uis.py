@@ -190,6 +190,68 @@ def test_version_server_error_fails_the_run(tmp_path):
 
 
 @respx.mock
+def test_version_is_retried_once(tmp_path):
+    respx.get(f"{API}/versions/default").mock(side_effect=[
+        httpx.Response(503), httpx.Response(200, json=_fx("versions_default.json"))])
+    _mock("LR.AG15T99")
+    assert Uis().parse(_download(["LR.AG15T99"], tmp_path)).complete
+
+
+@respx.mock
+def test_version_timeout_twice_fails_the_run_without_url(tmp_path):
+    respx.get(f"{API}/versions/default").mock(side_effect=httpx.ConnectTimeout("x"))
+    with pytest.raises(RuntimeError, match=r"^UIS request failed \(ConnectTimeout\)$"):
+        _download(["LR.AG15T99"], tmp_path)
+
+
+@respx.mock
+def test_three_retryable_failures_in_a_row_fail_the_run(tmp_path):
+    _mock_version()
+    for sid in ("A.1", "A.2", "A.3"):
+        _mock(sid, {}, status=502)
+    later = _mock("A.4", {}, status=502)
+    with pytest.raises(RuntimeError, match="UIS unreachable"):
+        _download(["A.1", "A.2", "A.3", "A.4"], tmp_path)
+    assert not later.called
+
+
+@respx.mock
+def test_retryable_failures_count_only_in_a_row(tmp_path):
+    _mock_version()
+    for sid in ("A.1", "A.2", "A.3"):
+        _mock(sid, {}, status=502)
+    _mock("LR.AG15T99")
+    res = Uis().parse(_download(["A.1", "A.2", "LR.AG15T99", "A.3"], tmp_path))
+    assert "3 of 4 series failed" in res.warnings[0]
+
+
+@respx.mock
+def test_redirect_is_a_series_failure_and_not_followed(tmp_path):
+    _mock_version()
+    _mock("LR.AG15T99")
+    respx.get(DATA, params={"indicator": "MOVED"}).mock(return_value=httpx.Response(
+        302, headers={"location": "https://elsewhere.example/x"}))
+    elsewhere = respx.get("https://elsewhere.example/x").mock(
+        return_value=httpx.Response(200, json=_fx("LR.AG15T99.json")))
+    dest = tmp_path / "raw.json.gz"
+    with httpx.Client(follow_redirects=True) as client:  # as in the pipeline
+        Uis().download(client, dest, series=["LR.AG15T99", "MOVED"])
+    res = Uis().parse(dest)
+    assert "MOVED (HTTP 302)" in res.warnings[0] and not elsewhere.called
+
+
+@respx.mock
+def test_records_without_country_are_skipped_with_a_warning(tmp_path):
+    _mock_version()
+    body = _fx("LR.AG15T99.json")
+    body["records"][0] = {**body["records"][0], "geoUnit": ""}
+    _mock("LR.AG15T99", body)
+    res = Uis().parse(_download(["LR.AG15T99"], tmp_path))
+    assert len(list(res.rows)) == 5 and res.complete
+    assert res.warnings == ["LR.AG15T99: 1 rows without a country skipped"]
+
+
+@respx.mock
 def test_magnitudes(tmp_path):
     _mock_version()
     body = _fx("LR.AG15T99.json")

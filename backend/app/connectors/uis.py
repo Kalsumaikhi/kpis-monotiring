@@ -27,8 +27,15 @@ https://api.uis.unesco.org/api/public/documentation/):
   INCLUDED come with no value. Disaggregations (sex, level, ...) are part of the indicator id,
   so rows carry no dims. Qualifier (UIS_EST, NAT_EST) is a flag, not a key, and is not kept.
 - A 5xx, 429 or transport error on one indicator is retried once after a pause, then fails
-  only that series (the run is incomplete); the run fails when every series does, or when
-  the default version cannot be read.
+  only that series (the run is incomplete). Three such failures in a row fail the run as
+  "UIS unreachable"; the run also fails when every series fails, or when the default
+  version can't be read (also retried once). Redirects are never followed (a 3xx fails that
+  series).
+- Each UIS release (a new data version, a few times a year) revises past values across
+  the board, so a run whose version differs from the last applied run's is stored as a
+  silent baseline with the warning "new release <vintage>: values restated, stored as a
+  baseline" (baseline_on_new_vintage, pipeline), not as thousands of "altered" alerts. The
+  dashboard's attribution line names the version shown (attribution_needs_vintage).
 - No rate limit ("There is currently no rate limiting in place"). No key.
 - Licence: CC BY-SA 4.0 (API docs and databrowser.uis.unesco.org/terms-and-conditions, read
   2026-12-02). Credit: "Source: UNESCO Institute for Statistics (UIS), <URL>, <date of
@@ -38,7 +45,9 @@ https://api.uis.unesco.org/api/public/documentation/):
   spending, attainment, student mobility), culture (cultural employment, heritage spending;
   the culture theme holds only about 30 small indicators) and R&D (GERD, researchers).
 
-Rows: dataset and indicator are the UIS id, country is the ISO3 geoUnit, period the year.
+Rows: dataset and indicator are the UIS id, country is the ISO3 geoUnit (a record without one
+is skipped and counted in a warning), period the year. A series with no name in the answer
+sends no indicator metadata, so a stored name is kept.
 Value is the number; with magnitude NA, SUPP or INCLUDED it is that word instead.
 """
 
@@ -62,6 +71,12 @@ FORMAT = "kpi-uis-1"
 TIMEOUT = httpx.Timeout(60, read=180)
 UNKNOWN_HINT = "UIS::HINT::001"
 TEXT_MAGNITUDES = {"NA", "SUPP", "INCLUDED"}
+UNREACHABLE_AFTER = 3  # retryable series failures in a row that fail the run
+
+
+def _retryable(outcome: int | str) -> bool:
+    """A transport failure (exception name), 429 or 5xx: worth one more try."""
+    return isinstance(outcome, str) or outcome == 429 or outcome >= 500
 
 
 class Uis:
@@ -71,6 +86,10 @@ class Uis:
     access = "api"
     raw_suffix = ".json.gz"
     attribution = "Source: UNESCO Institute for Statistics (UIS), uis.unesco.org (CC BY-SA 4.0)"
+    # Each UIS release (a new data version) restates past values across the board: it is
+    # stored as a silent baseline, not thousands of "altered" alerts (pipeline, base.py).
+    baseline_on_new_vintage = True
+    attribution_needs_vintage = True  # the dashboard line names the data version shown
     RETRY_PAUSE = 5.0  # seconds before the one retry of a series after a 5xx, 429 or timeout
     DEFAULT_SERIES: tuple[str, ...] = (
         "CR.1", "CR.2", "CR.3",  # completion rate: primary, lower and upper secondary
@@ -100,8 +119,13 @@ class Uis:
         version = self._version(client)
         results: dict[str, dict] = {}
         failed: dict[str, str] = {}
+        in_a_row = 0  # retryable series failures (5xx, 429, transport) one after another
         for sid in series:
-            entry, reason = self._series(client, sid, version)
+            entry, reason, retryable = self._series(client, sid, version)
+            in_a_row = in_a_row + 1 if retryable else 0
+            if in_a_row >= UNREACHABLE_AFTER:
+                raise RuntimeError(f"UIS unreachable ({UNREACHABLE_AFTER} series in a row "
+                                   f"failed, last: {reason})")
             if reason is not None:
                 failed[sid] = reason
             else:
@@ -112,23 +136,20 @@ class Uis:
                        "results": results, "failed": failed}, f)
         os.replace(part, dest)
 
-    def _get(self, client: httpx.Client, path: str, params: list | None = None,
-             retry: bool = False) -> tuple[int | str, object]:
-        """(200, body), (status, None) for an HTTP error, or (exception type name, None) for a
-        transport failure when `retry`; otherwise a transport failure raises. With `retry`, a
-        5xx, 429 or transport failure is tried once more after RETRY_PAUSE."""
+    def _get(self, client: httpx.Client, path: str,
+             params: list | None = None) -> tuple[int | str, object]:
+        """(200, body), (status, None) for an HTTP error (a redirect included: never
+        followed), or (exception type name, None) for a transport failure. A 5xx, 429 or
+        transport failure is tried once more after RETRY_PAUSE."""
         for attempt in (0, 1):
             try:
                 resp = client.get(f"{API}/{path}", params=params, headers=HEADERS,
-                                  timeout=TIMEOUT)
+                                  timeout=TIMEOUT, follow_redirects=False)
             except httpx.HTTPError as e:
-                if not retry:
-                    raise RuntimeError(f"UIS request failed ({type(e).__name__})") from None
                 outcome: int | str = type(e).__name__
             else:
                 outcome = resp.status_code
-            if not (retry and attempt == 0
-                    and (isinstance(outcome, str) or outcome == 429 or outcome >= 500)):
+            if not (attempt == 0 and _retryable(outcome)):
                 break
             if self.RETRY_PAUSE:
                 time.sleep(self.RETRY_PAUSE)
@@ -143,6 +164,8 @@ class Uis:
 
     def _version(self, client: httpx.Client) -> str:
         status, body = self._get(client, "versions/default")
+        if isinstance(status, str):
+            raise RuntimeError(f"UIS request failed ({status})")
         if status != 200:
             raise RuntimeError(f"UIS HTTP {status}")
         version = body.get("version") if isinstance(body, dict) else None
@@ -150,14 +173,17 @@ class Uis:
             raise ValueError("UIS default version answer lacks a version")
         return version
 
-    def _series(self, client: httpx.Client, sid: str, version: str) -> tuple[dict | None, str | None]:
+    def _series(self, client: httpx.Client, sid: str,
+                version: str) -> tuple[dict | None, str | None, bool]:
+        """(entry, None, False) or (None, reason, retryable) for a series that failed on its
+        own; raises for a failure of the whole run."""
         params = [("indicator", sid), ("geoUnitType", "NATIONAL"),
                   ("indicatorMetadata", "true"), ("version", version)]
-        status, body = self._get(client, "data/indicators", params, retry=True)
+        status, body = self._get(client, "data/indicators", params)
         if isinstance(status, str):  # transport failure, twice: only this series fails
-            return None, status
-        if status != 200:  # 400 (over 100,000 records), 404, or a 5xx twice
-            return None, f"HTTP {status}"
+            return None, status, True
+        if status != 200:  # 400 (over 100,000 records), 404, a 3xx, or a 5xx twice
+            return None, f"HTTP {status}", _retryable(status)
         if not isinstance(body, dict) or not isinstance(body.get("records"), list):
             raise ValueError("UIS data answer lacks records")
         hints = body.get("hints") if isinstance(body.get("hints"), list) else []
@@ -165,14 +191,14 @@ class Uis:
                    if isinstance(r, dict) and r.get("indicatorId") == sid]
         if not records:
             unknown = any(isinstance(h, dict) and h.get("code") == UNKNOWN_HINT for h in hints)
-            return None, "unknown id" if unknown else "no rows"
+            return None, ("unknown id" if unknown else "no rows"), False
         name = None
         for m in body.get("indicatorMetadata") or []:
             if isinstance(m, dict) and m.get("indicatorCode") == sid and m.get("name"):
                 name = str(m["name"]).strip()
         rows = [[r.get("geoUnit"), r.get("year"), r.get("value"), r.get("magnitude")]
                 for r in records]
-        return {"name": name, "rows": rows}, None
+        return {"name": name, "rows": rows}, None, False
 
     # --- parse ---------------------------------------------------------------------------
 
@@ -191,6 +217,7 @@ class Uis:
         results, failed = data["results"], {str(k): str(v) for k, v in data["failed"].items()}
         rows: list[RawRow] = []
         metas: list[IndicatorMeta] = []
+        warnings: list[str] = []
         for sid in series:
             if sid in failed:
                 continue
@@ -198,15 +225,28 @@ class Uis:
             if not isinstance(entry, dict):
                 failed[sid] = "missing from raw file"
                 continue
-            got = [r for r in (self._row(sid, v) for v in entry.get("rows") or []) if r]
+            got: list[RawRow] = []
+            no_country = 0
+            for v in entry.get("rows") or []:
+                row = self._row(sid, v)
+                if row is None:
+                    continue
+                if not row.country:
+                    no_country += 1
+                    continue
+                got.append(row)
             if not got:
                 failed[sid] = "no rows"
                 continue
             rows.extend(got)
-            metas.append(IndicatorMeta(code=sid, name=str(entry.get("name") or sid)))
+            if no_country:
+                warnings.append(f"{sid}: {no_country} rows without a country skipped")
+            if entry.get("name"):  # no name: send no metadata, keep the stored name
+                metas.append(IndicatorMeta(code=sid, name=str(entry["name"])))
         version = data.get("version")
         result = ParseResult(rows=rows, complete=True, indicators=metas,
-                             vintage=f"UIS data version {version}" if version else None)
+                             vintage=f"UIS data version {version}" if version else None,
+                             warnings=warnings)
         return curated.apply_series_failures(result, failed, series)
 
     @staticmethod
@@ -214,11 +254,11 @@ class Uis:
         if not isinstance(v, list) or len(v) != 4:
             raise ValueError("UIS raw row has the wrong shape")
         geo, year, value, magnitude = v
-        if not geo or not isinstance(year, (int, float)):
+        if not isinstance(year, (int, float)):
             return None
         if magnitude in TEXT_MAGNITUDES:
             value = magnitude
         if value is None:
             return None
-        return RawRow(dataset=sid, indicator=sid, country=str(geo), period=str(int(year)),
+        return RawRow(dataset=sid, indicator=sid, country=str(geo or ""), period=str(int(year)),
                       value=value)

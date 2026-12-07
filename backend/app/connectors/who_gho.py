@@ -24,8 +24,15 @@ Verified 2026-12-02 (live calls, no key):
 - A live run on 2026-12-02 got HTTP 504 (gateway timeout from the azureedge CDN) for one
   indicator; a re-fetch of all 32 a few minutes later answered 200 for each. So a 5xx, 429
   or transport error on a series is retried once after a pause, then fails only that series
-  (the run is incomplete, not failed). A failure on a later page still fails the run. Each answer is streamed
-  to disk before it is read.
+  (the run is incomplete, not failed). Three such failures in a row fail the run as
+  "WHO GHO unreachable" (no point asking for the rest). A failure on a later page, more
+  rows than ``@odata.count``, or a next-page link that repeats fail the run. Redirects are
+  never followed (a 3xx fails that series). Each answer is streamed to disk before it is
+  read, and parse yields rows lazily from the gzipped raw file after a line-by-line
+  pre-scan, so a run never holds all ~390k rows at once.
+- Names come from ``/api/Indicator``. When that list can't be read, parse sends no
+  indicator metadata at all, so names stored by earlier runs stay (a code never replaces a
+  name); a code missing from a good list is named by its code.
 - Terms (WHO data policy, who.int/about/policies/publishing/data-policy/terms-and-conditions,
   read 2026-12-02): a royalty-free, worldwide, non-exclusive right to use, reproduce, extract
   and distribute WHO datasets for public health purposes; copyright stays with WHO. Credit
@@ -41,7 +48,9 @@ Verified 2026-12-02 (live calls, no key):
   (% GDP, per capita, out-of-pocket share) and catastrophic health spending.
 
 Rows: dataset and indicator are the code. Country is SpatialDim (ISO3 for countries; WHO's
-own codes for aggregates, which also get a ``spatial_type`` dim). Each non-empty DimN becomes
+own codes for aggregates, which also get a ``spatial_type`` dim); a row with an empty
+SpatialDim is skipped and counted in a warning. Each non-empty DimN (null and "" are both
+"no dim") becomes
 a dim named after its type in lower case, with the type prefix dropped from the value
 (SEX_FMLE -> sex=FMLE). Period is the year. Value is NumericValue, else the Value text.
 """
@@ -70,6 +79,7 @@ FIELDS = ("SpatialDimType", "SpatialDim", "TimeDimType", "TimeDim", "TimeDimensi
 SELECT = ",".join(("IndicatorCode", *FIELDS))
 TIMEOUT = httpx.Timeout(60, read=300)  # big indicators take about a minute
 MAX_PAGES = 500
+UNREACHABLE_AFTER = 3  # retryable series failures in a row that fail the run
 
 
 class WhoGho:
@@ -121,32 +131,42 @@ class WhoGho:
         names = self._names(client)
         part = dest.with_name(dest.name + ".part")
         tmp = dest.with_name(dest.name + ".page")
+        in_a_row = 0  # retryable series failures (5xx, 429, transport) one after another
         try:
             with gzip.open(part, "wt", encoding="utf-8") as out:
                 out.write(json.dumps({"format": FORMAT, "series": list(series),
                                       "fields": list(FIELDS)}) + "\n")
                 for sid in series:
-                    rows, reason = self._series(client, sid, tmp)
+                    rows, reason, retryable = self._series(client, sid, tmp)
+                    in_a_row = in_a_row + 1 if retryable else 0
+                    if in_a_row >= UNREACHABLE_AFTER:
+                        raise RuntimeError(f"WHO GHO unreachable ({UNREACHABLE_AFTER} series "
+                                           f"in a row failed, last: {reason})")
                     entry = ({"series": sid, "failed": reason} if reason is not None
                              else {"series": sid, "rows": rows})
                     out.write(json.dumps(entry) + "\n")
-                out.write(json.dumps({"end": True, "names": {s: names[s] for s in series
-                                                              if s in names}}) + "\n")
+                # names is None when the list could not be read: parse then sends no
+                # metadata, so names stored earlier are kept (never replaced by codes).
+                out.write(json.dumps({"end": True, "names": None if names is None else
+                                      {s: names.get(s) for s in series}}) + "\n")
             os.replace(part, dest)
         finally:
             for p in (part, tmp):
                 p.unlink(missing_ok=True)
 
-    def _names(self, client: httpx.Client) -> dict[str, str]:
-        """Indicator names from /api/Indicator; on any problem the codes stand in."""
+    def _names(self, client: httpx.Client) -> dict[str, str] | None:
+        """Indicator names from /api/Indicator, or None when the list can't be read."""
         try:
-            resp = client.get(f"{API}/Indicator", headers=HEADERS, timeout=TIMEOUT)
+            resp = client.get(f"{API}/Indicator", headers=HEADERS, timeout=TIMEOUT,
+                              follow_redirects=False)
             body = resp.json() if resp.status_code == 200 else None
         except (httpx.HTTPError, ValueError):
-            return {}
+            return None
         items = body.get("value") if isinstance(body, dict) else None
+        if not isinstance(items, list):
+            return None
         out: dict[str, str] = {}
-        for item in items if isinstance(items, list) else []:
+        for item in items:
             if isinstance(item, dict) and item.get("IndicatorCode") and item.get("IndicatorName"):
                 out[str(item["IndicatorCode"])] = str(item["IndicatorName"]).strip()
         return out
@@ -154,11 +174,11 @@ class WhoGho:
     def _page(self, client: httpx.Client, url: str, params: dict | None,
               tmp: Path) -> tuple[dict | None, str | None, bool]:
         """One answer streamed to `tmp`: (body, None, False), or (None, reason, retryable) for
-        an HTTP error or a transport failure. Raises when the answer is not OData JSON. No
-        URL or exception text gets out."""
+        an HTTP error (a redirect included: never followed) or a transport failure. Raises
+        when the answer is not OData JSON. No URL or exception text gets out."""
         try:
-            with client.stream("GET", url, params=params, headers=HEADERS,
-                               timeout=TIMEOUT) as resp:
+            with client.stream("GET", url, params=params, headers=HEADERS, timeout=TIMEOUT,
+                               follow_redirects=False) as resp:
                 status = resp.status_code
                 if status == 404:
                     return None, "unknown id", False
@@ -180,11 +200,15 @@ class WhoGho:
             raise ValueError("WHO GHO answer lacks the OData value list")
         return body, None, False
 
-    def _series(self, client: httpx.Client, sid: str, tmp: Path) -> tuple[list | None, str | None]:
+    def _series(self, client: httpx.Client, sid: str,
+                tmp: Path) -> tuple[list | None, str | None, bool]:
+        """(rows, None, False) or (None, reason, retryable) for a series that failed on its
+        own. Raises for a failure of the whole run."""
         url: str = f"{API}/{quote(sid, safe='')}"
         params: dict | None = {"$count": "true", "$select": SELECT}
         rows: list[list] = []
         count = None
+        seen_links: set[str] = set()
         for page_no in range(MAX_PAGES):
             body, reason, retryable = self._page(client, url, params, tmp)
             if retryable and page_no == 0:  # one retry: the CDN sometimes answers 504
@@ -195,8 +219,8 @@ class WhoGho:
                 if page_no:  # a later page failing fails the run, never a partial series
                     raise RuntimeError(f"WHO GHO paging failed ({reason})")
                 # only this series fails (an unknown code, or the CDN's 504 twice); the
-                # run fails when every series does
-                return None, reason
+                # run fails when every series does, or after UNREACHABLE_AFTER in a row
+                return None, reason, retryable
             if page_no == 0:
                 count = body.get("@odata.count")
                 if not isinstance(count, int):
@@ -205,89 +229,146 @@ class WhoGho:
                 if not isinstance(item, dict):
                     raise ValueError("WHO GHO row is not an object")
                 rows.append([item.get(k) for k in FIELDS])
+            if len(rows) > count:
+                raise ValueError(f"WHO GHO returned more rows than its count ({count})")
             nxt = body.get("@odata.nextLink")
             if not nxt:
                 break
             if not (isinstance(nxt, str) and nxt.startswith(API + "/")):
                 raise ValueError("WHO GHO next page link is not on the GHO API host")
+            if nxt in seen_links:
+                raise ValueError("WHO GHO next page link repeats")
+            seen_links.add(nxt)
             url, params = nxt, None
         else:
             raise ValueError(f"WHO GHO kept paging past {MAX_PAGES} pages")
         if len(rows) != count:
             raise ValueError(f"WHO GHO returned {len(rows)} of {count} rows for one series")
-        return rows, None
+        return rows, None, False
 
     # --- parse ---------------------------------------------------------------------------
 
     @staticmethod
-    def _read(raw: Path) -> tuple[dict, list[dict], dict]:
+    def _lines(raw: Path):
+        """The raw file's JSON lines, one at a time (a series is one line)."""
         try:
             with gzip.open(raw, "rt", encoding="utf-8") as f:
-                lines = [json.loads(line) for line in f if line.strip()]
+                for line in f:
+                    if line.strip():
+                        yield json.loads(line)
         except (OSError, EOFError, ValueError, UnicodeDecodeError):
             raise ValueError("not a WHO GHO raw file (not gzipped JSON lines)") from None
-        if not lines or not isinstance(lines[0], dict) or lines[0].get("format") != FORMAT \
-                or not isinstance(lines[0].get("series"), list) \
-                or lines[0].get("fields") != list(FIELDS):
-            raise ValueError("not a WHO GHO raw file (missing or unknown header)")
-        end = lines[-1]
-        if len(lines) < 2 or not isinstance(end, dict) or end.get("end") is not True:
-            raise ValueError("WHO GHO raw file is truncated (no end line)")
-        return lines[0], lines[1:-1], end
 
     def parse(self, raw: Path) -> ParseResult:
-        header, entries, end = self._read(Path(raw))
+        """A pre-scan reads the file line by line for the header, the per-series outcome,
+        the latest date and the end line; the rows are then yielded lazily from a second
+        pass, so the parse never holds the whole file (about 390k rows) in memory."""
+        raw = Path(raw)
+        header, end = None, None
+        by_sid: dict[str, dict] = {}  # sid -> {"failed": reason} or {"usable", "no_country"}
+        latest = ""
+        for n, line in enumerate(self._lines(raw)):
+            if n == 0:
+                if not isinstance(line, dict) or line.get("format") != FORMAT \
+                        or not isinstance(line.get("series"), list) \
+                        or line.get("fields") != list(FIELDS):
+                    raise ValueError("not a WHO GHO raw file (missing or unknown header)")
+                header = line
+                continue
+            if end is not None or not isinstance(line, dict):
+                raise ValueError("WHO GHO raw file has lines after its end line")
+            if line.get("end") is True:
+                end = line
+                continue
+            sid = line.get("series")
+            if "failed" in line:
+                by_sid[sid] = {"failed": str(line["failed"])}
+                continue
+            usable = no_country = 0
+            for v in line.get("rows") or []:
+                rec = self._rec(v)
+                if self._value(rec) is None:
+                    continue
+                if not rec["SpatialDim"]:
+                    no_country += 1
+                    continue
+                usable += 1
+                if rec["Date"]:
+                    latest = max(latest, str(rec["Date"])[:10])
+            by_sid[sid] = {"usable": usable, "no_country": no_country}
+        if header is None:
+            raise ValueError("not a WHO GHO raw file (empty)")
+        if end is None:
+            raise ValueError("WHO GHO raw file is truncated (no end line)")
         series = [str(s) for s in header["series"]]
-        names = end.get("names") if isinstance(end.get("names"), dict) else {}
-        by_sid = {e.get("series"): e for e in entries if isinstance(e, dict)}
+        names = end.get("names") if isinstance(end.get("names"), dict) else None
         failed: dict[str, str] = {}
-        rows: list[RawRow] = []
         metas: list[IndicatorMeta] = []
-        dates: list[str] = []
+        warnings: list[str] = []
+        good: set[str] = set()
         for sid in series:
-            entry = by_sid.get(sid)
-            if entry is None:
+            info = by_sid.get(sid)
+            if info is None:
                 failed[sid] = "missing from raw file"
-                continue
-            if "failed" in entry:
-                failed[sid] = str(entry["failed"])
-                continue
-            got = [r for r in (self._row(sid, v) for v in entry.get("rows") or []) if r]
-            if not got:
+            elif "failed" in info:
+                failed[sid] = info["failed"]
+            elif not info["usable"]:
                 failed[sid] = "no rows"
-                continue
-            rows.extend(got)
-            metas.append(IndicatorMeta(code=sid, name=str(names.get(sid) or sid)))
-            dates.extend(str(v[15])[:10] for v in entry["rows"] if v[15])
-        result = ParseResult(rows=rows, complete=True, indicators=metas,
-                             vintage=f"WHO GHO (latest update {max(dates)})" if dates else None)
+            else:
+                good.add(sid)
+                if names is not None:  # no list: send no metadata, keep stored names
+                    metas.append(IndicatorMeta(code=sid, name=str(names.get(sid) or sid)))
+                if info["no_country"]:
+                    warnings.append(f"{sid}: {info['no_country']} rows without a country "
+                                    "skipped")
+        result = ParseResult(rows=self._rows(raw, good), complete=True, indicators=metas,
+                             vintage=f"WHO GHO (latest update {latest})" if latest else None,
+                             warnings=warnings)
         return curated.apply_series_failures(result, failed, series)
 
+    def _rows(self, raw: Path, good: set[str]):
+        for n, line in enumerate(self._lines(raw)):
+            if n == 0 or line.get("series") not in good or "rows" not in line:
+                continue
+            sid = line["series"]
+            for v in line["rows"]:
+                row = self._row(sid, self._rec(v))
+                if row is not None:
+                    yield row
+
     @staticmethod
-    def _row(sid: str, v: list) -> RawRow | None:
+    def _rec(v) -> dict:
         if not isinstance(v, list) or len(v) != len(FIELDS):
             raise ValueError("WHO GHO raw row has the wrong shape")
-        rec = dict(zip(FIELDS, v))
+        return dict(zip(FIELDS, v))
+
+    @staticmethod
+    def _value(rec: dict):
         value = rec["NumericValue"]
         if value is None:
-            value = (rec["Value"] or "").strip() or None
-        if value is None:
+            value = str(rec["Value"] or "").strip() or None
+        return value
+
+    def _row(self, sid: str, rec: dict) -> RawRow | None:
+        value = self._value(rec)
+        if value is None or not rec["SpatialDim"]:
             return None
         dims: dict[str, str] = {}
         for t, d in (("Dim1Type", "Dim1"), ("Dim2Type", "Dim2"), ("Dim3Type", "Dim3"),
                      ("DataSourceDimType", "DataSourceDim")):
             typ, val = rec[t], rec[d]
-            if typ and val is not None:
-                val = str(val)
-                prefix = f"{typ}_"
-                dims[str(typ).lower()] = val[len(prefix):] if val.startswith(prefix) else val
+            if typ in (None, "") or val in (None, ""):  # an empty string is no dim
+                continue
+            typ, val = str(typ), str(val)
+            prefix = f"{typ}_"
+            dims[typ.lower()] = val[len(prefix):] if val.startswith(prefix) else val
         spatial_type = rec["SpatialDimType"]
         if spatial_type and spatial_type != "COUNTRY":
             dims["spatial_type"] = str(spatial_type)
-        time = rec["TimeDim"]
-        if rec["TimeDimType"] == "YEAR" and isinstance(time, (int, float)):
-            period = str(int(time))
+        time_ = rec["TimeDim"]
+        if rec["TimeDimType"] == "YEAR" and isinstance(time_, (int, float)):
+            period = str(int(time_))
         else:
-            period = str(rec["TimeDimensionValue"] or (time if time is not None else ""))
-        return RawRow(dataset=sid, indicator=sid, country=str(rec["SpatialDim"] or ""),
+            period = str(rec["TimeDimensionValue"] or (time_ if time_ is not None else ""))
+        return RawRow(dataset=sid, indicator=sid, country=str(rec["SpatialDim"]),
                       period=period, value=value, dims=dims)

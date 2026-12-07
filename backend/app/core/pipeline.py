@@ -478,6 +478,7 @@ def _scrub_raw(dest: Path, cred: creds.Credential) -> None:
 
 
 SKIPPED_DELETIONS = "key baseline skipped deletions"  # also read by the notifier
+NEW_RELEASE = "new release"  # baseline_on_new_vintage warning prefix; read by the notifier
 NEEDS_KEY = "needs a key: add one in Settings → Keys and pick it for this source"
 
 
@@ -504,6 +505,21 @@ def _series_baseline(session: Session, connector, source_id: int, parsed):
     seen = [s for s in curated.seen_series(session, source) if s in current]
     new_indicators, staged = curated.staged_baseline(session, seen)
     return [*excl, *new_indicators], lambda: curated.mark_seen(source, seen, staged, current)
+
+
+def _new_vintage(session: Session, connector, source_id: int, run_id: int,
+                 vintage: str | None) -> bool:
+    """baseline_on_new_vintage (base.py): whether this run's vintage differs from the one of
+    the source's previous applied run. A source with no applied run (a first run, already a
+    baseline) or no stored vintage is not a new release."""
+    if not getattr(connector, "baseline_on_new_vintage", False) or vintage is None:
+        return False
+    prev = session.scalar(
+        select(Run.vintage)
+        .where(Run.source_id == source_id, Run.id < run_id,
+               Run.status.in_(("ok", "no_change", "baseline")))
+        .order_by(Run.id.desc()).limit(1))
+    return prev is not None and prev != vintage
 
 
 def _skipped_deletions_before(session: Session, source_id: int, run_id: int) -> bool:
@@ -653,9 +669,14 @@ def run_source(
             warnings = [creds.redact(w, cred) for w in parsed.warnings]
             if state is not None and state.cred is not cred:  # an exchanged token
                 warnings = [creds.redact(w, state.cred) for w in warnings]
-            if not has_history or key_baseline:
+            new_release = (not force_hold and has_history and not key_baseline
+                       and _new_vintage(session, connector, source.id, run_id, parsed.vintage))
+            if new_release:
+                warnings.insert(0, f"{NEW_RELEASE} {parsed.vintage}: values restated, "
+                                   "stored as a baseline")
+            if not has_history or key_baseline or new_release:
                 status = "baseline"
-                if key_baseline and diff.existing > 0 \
+                if (key_baseline or new_release) and diff.existing > 0 \
                         and diff.removed / diff.existing > settings.suspect_removal_ratio:
                     # The new key returned far fewer rows (a wrong key, an outage): keep the
                     # old rows (upsert only). The flag stays for one more silent try; after a
@@ -665,7 +686,7 @@ def run_source(
                     # First, so the 2000-character cut of run.error can't drop it.
                     warnings.insert(0, f"{SKIPPED_DELETIONS}: {diff.removed} rows "
                                        "missing (over the safety limit)")
-                    if _skipped_deletions_before(session, source.id, run_id):
+                    if key_baseline and _skipped_deletions_before(session, source.id, run_id):
                         session.get(Source, source.id).needs_baseline = False
                     diff = replace(diff, removed=0)  # nothing was removed; the warning has N
                 else:

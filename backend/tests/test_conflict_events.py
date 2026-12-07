@@ -690,6 +690,21 @@ def test_patch_ucdp_version(db_session, api):
     assert src.config == {"other": 1}
 
 
+def test_patch_ucdp_version_makes_next_run_a_baseline(db_session, api):
+    src = _source(db_session, "ucdp-ged")
+    db_session.flush()
+    assert not src.needs_baseline
+    assert api.patch("/api/sources/ucdp-ged", json={"version": "27.1"}).status_code == 200
+    db_session.refresh(src)
+    assert src.needs_baseline is True and src.needs_baseline_at is not None
+    src.needs_baseline = False
+    db_session.flush()
+    # the same version again changes nothing
+    assert api.patch("/api/sources/ucdp-ged", json={"version": "27.1"}).status_code == 200
+    db_session.refresh(src)
+    assert src.needs_baseline is False
+
+
 @pytest.mark.parametrize("bad", ["27", "27.1.1", "../x", "", 27.1])
 def test_patch_ucdp_version_validated(db_session, api, bad):
     _source(db_session, "ucdp-ged")

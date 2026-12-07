@@ -229,12 +229,116 @@ def test_server_error_on_every_series_fails_the_run(tmp_path):
 
 
 @respx.mock
-def test_indicator_list_failure_only_loses_names(tmp_path):
+def test_indicator_list_failure_keeps_existing_names(tmp_path):
+    # no metadata at all: the pipeline then leaves stored names alone (never codes over names)
     respx.get(f"{API}/Indicator").mock(return_value=httpx.Response(500))
     _mock("WHOSIS_000001")
     res = WhoGho().parse(_download(["WHOSIS_000001"], tmp_path))
+    assert res.complete and len(list(res.rows)) == 10
+    assert res.indicators == []
+
+
+@respx.mock
+def test_code_missing_from_a_good_indicator_list_is_named_by_its_code(tmp_path):
+    respx.get(f"{API}/Indicator").mock(return_value=httpx.Response(
+        200, json={"@odata.context": "x", "value": []}))
+    _mock("WHOSIS_000001")
+    res = WhoGho().parse(_download(["WHOSIS_000001"], tmp_path))
+    assert [(m.code, m.name) for m in res.indicators] == [("WHOSIS_000001", "WHOSIS_000001")]
+
+
+@respx.mock
+def test_three_retryable_failures_in_a_row_fail_the_run(tmp_path):
+    _mock_indicator_list()
+    for sid in ("A1", "A2", "A3"):
+        respx.get(f"{API}/{sid}").mock(return_value=httpx.Response(504))
+    later = respx.get(f"{API}/A4").mock(return_value=httpx.Response(504))
+    with pytest.raises(RuntimeError, match="WHO GHO unreachable"):
+        _download(["A1", "A2", "A3", "A4"], tmp_path)
+    assert not later.called
+
+
+@respx.mock
+def test_retryable_failures_count_only_in_a_row(tmp_path):
+    _mock_indicator_list()
+    for sid in ("A1", "A2", "A4", "A5"):
+        respx.get(f"{API}/{sid}").mock(return_value=httpx.Response(503))
+    _mock("WHOSIS_000001")
+    respx.get(f"{API}/NOT_A_CODE").mock(return_value=httpx.Response(404))
+    res = WhoGho().parse(_download(["A1", "A2", "WHOSIS_000001", "A4", "NOT_A_CODE", "A5"],
+                                   tmp_path))
+    assert "5 of 6 series failed" in res.warnings[0]
+
+
+@respx.mock
+def test_more_rows_than_count_fails_early(tmp_path):
+    _mock_indicator_list()
+    body = _fx("UHC_INDEX_REPORTED_page1.json")
+    body["@odata.count"] = 2
+    page2 = respx.get(f"{API}/UHC_INDEX_REPORTED", params={"$skip": "3"}).mock(
+        return_value=httpx.Response(200, json=_fx("UHC_INDEX_REPORTED_page2.json")))
+    respx.get(f"{API}/UHC_INDEX_REPORTED").mock(return_value=httpx.Response(200, json=body))
+    with pytest.raises(ValueError, match="more rows than"):
+        _download(["UHC_INDEX_REPORTED"], tmp_path)
+    assert not page2.called
+
+
+@respx.mock
+def test_repeating_next_link_fails(tmp_path):
+    _mock_indicator_list()
+    body = _fx("UHC_INDEX_REPORTED_page2.json")
+    body["@odata.count"] = 600
+    body["@odata.nextLink"] = _fx("UHC_INDEX_REPORTED_page1.json")["@odata.nextLink"]
+    respx.get(f"{API}/UHC_INDEX_REPORTED", params={"$skip": "3"}).mock(
+        return_value=httpx.Response(200, json=body))
+    first = _fx("UHC_INDEX_REPORTED_page1.json")
+    first["@odata.count"] = 600
+    respx.get(f"{API}/UHC_INDEX_REPORTED").mock(return_value=httpx.Response(200, json=first))
+    with pytest.raises(ValueError, match="repeats"):
+        _download(["UHC_INDEX_REPORTED"], tmp_path)
+
+
+@respx.mock
+def test_redirect_is_a_series_failure_and_not_followed(tmp_path):
+    _mock_indicator_list()
+    _mock("WHOSIS_000001")
+    respx.get(f"{API}/MOVED").mock(return_value=httpx.Response(
+        301, headers={"location": "https://elsewhere.example/api/MOVED"}))
+    elsewhere = respx.get("https://elsewhere.example/api/MOVED").mock(
+        return_value=httpx.Response(200, json=_fx("WHOSIS_000001.json")))
+    dest = tmp_path / "raw.json.gz"
+    with httpx.Client(follow_redirects=True) as client:  # as in the pipeline
+        WhoGho().download(client, dest, series=["WHOSIS_000001", "MOVED"])
+    res = WhoGho().parse(dest)
+    assert "MOVED (HTTP 301)" in res.warnings[0]
+    assert not elsewhere.called
+
+
+@respx.mock
+def test_empty_string_dims_are_absent_and_rows_without_country_skipped(tmp_path):
+    _mock_indicator_list()
+    body = _fx("UHC_INDEX_REPORTED_page2.json")
+    body.pop("@odata.nextLink", None)
+    body["@odata.count"] = 3
+    body["value"][0].update({"Dim1Type": "SEX", "Dim1": ""})
+    body["value"][1].update({"Dim2Type": "", "Dim2": "X"})
+    body["value"][2].update({"SpatialDim": ""})
+    respx.get(f"{API}/UHC_INDEX_REPORTED").mock(return_value=httpx.Response(200, json=body))
+    res = WhoGho().parse(_download(["UHC_INDEX_REPORTED"], tmp_path))
+    rows = list(res.rows)
+    assert len(rows) == 2 and all(r.dims == {} for r in rows)
     assert res.complete
-    assert [m.name for m in res.indicators] == ["WHOSIS_000001"]
+    assert res.warnings == ["UHC_INDEX_REPORTED: 1 rows without a country skipped"]
+
+
+def test_parse_streams_rows(tmp_path):
+    with respx.mock:
+        _mock_indicator_list()
+        _mock("WHOSIS_000001")
+        raw = _download(["WHOSIS_000001"], tmp_path)
+    res = WhoGho().parse(raw)
+    assert not isinstance(res.rows, (list, tuple))
+    assert len(list(res.rows)) == 10
 
 
 @respx.mock
