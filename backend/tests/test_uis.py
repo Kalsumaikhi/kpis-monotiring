@@ -286,3 +286,25 @@ def test_parse_rejects_non_raw_files(tmp_path, content):
     p.write_bytes(content)
     with pytest.raises(ValueError, match="UIS raw file"):
         Uis().parse(p)
+
+
+@respx.mock
+def test_incomplete_run_removes_nothing_end_to_end(db_session, session_factory):
+    from sqlalchemy import func, select
+
+    from app.core import pipeline
+    from app.models import DataPoint, Source
+
+    src = Source(slug="uis", name="UIS", area="cultural", access="api", config={"series": TWO})
+    db_session.add(src)
+    db_session.flush()
+    _mock_version()
+    _mock("LR.AG15T99")
+    her = _mock("HEXPCSTPPPCAP.HER.PU")
+    assert pipeline.run_source(session_factory, "uis").status == "baseline"
+    her.mock(return_value=httpx.Response(503))
+    run = pipeline.run_source(session_factory, "uis")
+    assert run.status == "no_change" and run.removed == 0
+    assert run.error.startswith("incomplete: 1 of 2 series failed: HEXPCSTPPPCAP.HER.PU")
+    assert db_session.scalar(select(func.count()).select_from(DataPoint).where(
+        DataPoint.source_id == src.id, DataPoint.dataset == "HEXPCSTPPPCAP.HER.PU")) == 4

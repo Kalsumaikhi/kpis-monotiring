@@ -38,6 +38,7 @@ class Notifier:
 
     def notify_run(self, run, source, top_indicators, streak, extras=None):
         self.runs.append((run, source))
+        self.extras = extras
 
 
 def _env(db_session, session_factory, monkeypatch, cls):
@@ -130,3 +131,96 @@ def test_new_vintage_keeps_the_removal_guard(db_session, session_factory, monkey
 def test_uis_sets_the_flags(slug):
     c = registry.CONNECTORS[slug]
     assert c.baseline_on_new_vintage is True and c.attribution_needs_vintage is True
+
+
+INCOMPLETE = "incomplete: 1 of 2 series failed: X (HTTP 504)"
+
+
+def _text(n):
+    run, source = n.runs[-1]
+    return format_run_message(run, source, [], 0, dashboard_base_url="http://d",
+                              consecutive_failure_alert=3, extras=n.extras)
+
+
+def test_new_vintage_and_a_failed_series_keeps_the_incomplete_line(
+        db_session, session_factory, monkeypatch):
+    src, conn, sf = _env(db_session, session_factory, monkeypatch, ReleaseConnector)
+    conn.rows = [raw("AT", 1), raw("BE", 2)]
+    pipeline.run_source(sf, "fake")
+    conn.vintage, conn.complete, conn.warnings = "v2", False, [INCOMPLETE]
+    conn.rows = [raw("AT", 5)]
+    n = Notifier()
+    run = pipeline.run_source(sf, "fake", notifier=n)
+    assert run.status == "baseline"
+    assert run.error.startswith("new release v2: values restated, stored as a baseline; "
+                                "incomplete:")
+    text = _text(n)
+    assert ":information_source: **Fake** — new release v2" in text
+    assert ":warning: **Fake** — incomplete fetch: 1 of 2 series failed: X (HTTP 504)" in text
+    # the next run, same release, same failure: no repeated "incomplete" line
+    n2 = Notifier()
+    run = pipeline.run_source(sf, "fake", notifier=n2)
+    assert run.status == "no_change"
+    assert n2.extras["incomplete_note"] is None
+
+
+def _run(db_session, src, status, error):
+    from app.models import Run
+
+    r = Run(source_id=src.id, status=status, trigger="manual", error=error)
+    db_session.add(r)
+    db_session.flush()
+    return r
+
+
+SKIP = f"{pipeline.SKIPPED_DELETIONS}: 4 rows missing (over the safety limit)"
+RELEASE = "new release v2: values restated, stored as a baseline"
+
+
+@pytest.mark.parametrize("error", [
+    f"{SKIP}; {RELEASE}; {INCOMPLETE}",
+    f"{RELEASE}; {INCOMPLETE}",
+    f"{SKIP}; {INCOMPLETE}",
+    INCOMPLETE,
+])
+def test_incomplete_note_under_leading_markers(db_session, error):
+    src = Source(slug="fake", name="Fake", area="test", access="api")
+    db_session.add(src)
+    db_session.flush()
+    _run(db_session, src, "ok", None)
+    run = _run(db_session, src, "baseline", error)
+    assert pipeline._incomplete_note(db_session, run) == "1 of 2 series failed: X (HTTP 504)"
+    again = _run(db_session, src, "baseline", error)
+    assert pipeline._incomplete_note(db_session, again) is None
+
+
+def test_skip_chain_message(db_session):
+    from app.models import Run
+
+    src = Source(slug="fake", name="Fake", area="test", access="api")
+    run = Run(id=9, source_id=1, status="baseline", rows_total=1, added=0, altered=0,
+              removed=0, error=f"{SKIP}; {RELEASE}; {INCOMPLETE}")
+    text = format_run_message(run, src, [], 0, dashboard_base_url="http://d",
+                              consecutive_failure_alert=3,
+                              extras={"incomplete_note": "1 of 2 series failed: X (HTTP 504)"})
+    assert text == ("**Fake** — baseline loaded: 1 rows\n\n"
+                    ":warning: **Fake** — incomplete fetch: 1 of 2 series failed: X (HTTP 504)\n\n"
+                    ":information_source: **Fake** — " + RELEASE + "\n\n"
+                    ":warning: **Fake** — " + SKIP)
+
+
+@pytest.mark.parametrize("error,expected", [
+    (SKIP, True),
+    (f"{SKIP}; {INCOMPLETE}", True),
+    (f"{SKIP}; {RELEASE}", False),  # a release baseline's skip is not a key baseline's
+    (f"{SKIP}; {RELEASE}; {INCOMPLETE}", False),
+    (RELEASE, False),
+])
+def test_skipped_deletions_before_counts_only_key_skips(db_session, error, expected):
+    src = Source(slug="fake", name="Fake", area="test", access="api")
+    db_session.add(src)
+    db_session.flush()
+    assert src.needs_baseline_at is None  # the legacy case: every earlier run counts
+    _run(db_session, src, "baseline", error)
+    later = _run(db_session, src, "running", None)
+    assert pipeline._skipped_deletions_before(db_session, src.id, later.id) is expected

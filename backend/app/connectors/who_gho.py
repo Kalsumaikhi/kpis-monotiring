@@ -47,6 +47,10 @@ Verified 2026-12-02 (live calls, no key):
   homicide, PM2.5, safe water and sanitation, stunting, doctors and nurses, health spending
   (% GDP, per capita, out-of-pocket share) and catastrophic health spending.
 
+Keys: two rows with the same key (dataset, indicator, country, period, dims) but different
+values raise DuplicateKeyError in the pipeline (core/diff.py) and fail the run loudly; they
+are never silently collapsed.
+
 Rows: dataset and indicator are the code. Country is SpatialDim (ISO3 for countries; WHO's
 own codes for aggregates, which also get a ``spatial_type`` dim); a row with an empty
 SpatialDim is skipped and counted in a warning. Each non-empty DimN (null and "" are both

@@ -182,9 +182,11 @@ _INCOMPLETE = "incomplete:"
 
 
 def _without_skip_marker(error: str | None) -> str:
-    """run.error without a leading key-baseline skip marker (it is put first; see run_source)."""
+    """run.error without its leading baseline markers: the skipped-deletions marker (always
+    first) and the new-release note (baseline_on_new_vintage), in any number; see run_source.
+    What is left starts with the parse's own warnings, e.g. "incomplete: ..."."""
     error = error or ""
-    if error.startswith(SKIPPED_DELETIONS):
+    while error.startswith((SKIPPED_DELETIONS, NEW_RELEASE)):
         _, _, error = error.partition("; ")
     return error
 
@@ -533,7 +535,11 @@ def _skipped_deletions_before(session: Session, source_id: int, run_id: int) -> 
     if since is not None:
         q = q.where(Run.started_at >= since)
     error = session.scalar(q.order_by(Run.id.desc()).limit(1))
-    return (error or "").startswith(SKIPPED_DELETIONS)
+    parts = (error or "").split("; ")
+    # A new-release baseline's skip (marker then the release note) is not a key baseline's:
+    # it must not count, also in the legacy case with no needs_baseline_at to filter by.
+    return parts[0].startswith(SKIPPED_DELETIONS) and not (
+        len(parts) > 1 and parts[1].startswith(NEW_RELEASE))
 
 
 def run_source(

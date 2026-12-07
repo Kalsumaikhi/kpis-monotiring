@@ -45,6 +45,10 @@ https://api.uis.unesco.org/api/public/documentation/):
   spending, attainment, student mobility), culture (cultural employment, heritage spending;
   the culture theme holds only about 30 small indicators) and R&D (GERD, researchers).
 
+Keys: two rows with the same key (dataset, indicator, country, period, dims) but different
+values raise DuplicateKeyError in the pipeline (core/diff.py) and fail the run loudly; they
+are never silently collapsed.
+
 Rows: dataset and indicator are the UIS id, country is the ISO3 geoUnit (a record without one
 is skipped and counted in a warning), period the year. A series with no name in the answer
 sends no indicator metadata, so a stored name is kept.

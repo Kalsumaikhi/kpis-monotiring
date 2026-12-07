@@ -123,12 +123,23 @@ def test_paging_short_of_count_fails_the_run(tmp_path):
 @respx.mock
 def test_failed_later_page_fails_the_run(tmp_path):
     _mock_indicator_list()
-    respx.get(f"{API}/UHC_INDEX_REPORTED", params={"$skip": "3"}).mock(
+    later = respx.get(f"{API}/UHC_INDEX_REPORTED", params={"$skip": "3"}).mock(
         return_value=httpx.Response(503))
     respx.get(f"{API}/UHC_INDEX_REPORTED").mock(
         return_value=httpx.Response(200, json=_fx("UHC_INDEX_REPORTED_page1.json")))
-    with pytest.raises(RuntimeError, match="HTTP 503"):
+    with pytest.raises(RuntimeError, match="WHO GHO paging failed \\(HTTP 503\\)"):
         _download(["UHC_INDEX_REPORTED"], tmp_path)
+    assert later.call_count == 1  # a later page is not retried
+
+
+@respx.mock
+def test_missing_odata_count_raises_clear_error(tmp_path):
+    _mock_indicator_list()
+    body = _fx("WHOSIS_000001.json")
+    del body["@odata.count"]
+    respx.get(f"{API}/WHOSIS_000001").mock(return_value=httpx.Response(200, json=body))
+    with pytest.raises(ValueError, match="WHO GHO answer lacks @odata.count"):
+        _download(["WHOSIS_000001"], tmp_path)
 
 
 @respx.mock
@@ -381,3 +392,32 @@ def test_parse_rejects_truncated_raw(tmp_path):
     cut.write_bytes(gzip.compress(b"\n".join(lines[:-1]) + b"\n"))  # no end line
     with pytest.raises(ValueError, match="truncated"):
         WhoGho().parse(cut)
+
+
+@respx.mock
+def test_incomplete_run_removes_nothing_end_to_end(db_session, session_factory):
+    from sqlalchemy import func, select
+
+    from app.core import pipeline
+    from app.models import DataPoint, Source
+
+    src = Source(slug="who-gho", name="WHO", area="social", access="api",
+                 config={"series": ["WHOSIS_000001", "MDG_0000000007"]})
+    db_session.add(src)
+    db_session.flush()
+    _mock_indicator_list()
+    _mock("WHOSIS_000001")
+    mdg = _mock("MDG_0000000007")
+    first = pipeline.run_source(session_factory, "who-gho")
+    assert first.status == "baseline" and first.rows_total == 16
+
+    def count(sid):
+        return db_session.scalar(select(func.count()).select_from(DataPoint).where(
+            DataPoint.source_id == src.id, DataPoint.dataset == sid))
+
+    assert count("MDG_0000000007") == 6
+    mdg.mock(return_value=httpx.Response(504))
+    second = pipeline.run_source(session_factory, "who-gho")
+    assert second.status == "no_change" and second.removed == 0
+    assert second.error.startswith("incomplete: 1 of 2 series failed: MDG_0000000007 (HTTP 504)")
+    assert count("MDG_0000000007") == 6 and count("WHOSIS_000001") == 10
