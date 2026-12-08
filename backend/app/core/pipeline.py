@@ -437,7 +437,7 @@ def _exchange_key(connector, cred: creds.Credential) -> creds.Credential:
             raise _ExchangeRefused()
 
     try:
-        with httpx.Client(timeout=60, follow_redirects=False,
+        with httpx.Client(timeout=60, follow_redirects=False, headers={"User-Agent": USER_AGENT},
                           event_hooks={"request": [only_key_hosts]}) as client:
             sent = exchange(client, cred)
     except KeyFailure as e:
@@ -482,6 +482,8 @@ def _scrub_raw(dest: Path, cred: creds.Credential) -> None:
 SKIPPED_DELETIONS = "key baseline skipped deletions"  # also read by the notifier
 NEW_RELEASE = "new release"  # baseline_on_new_vintage warning prefix; read by the notifier
 NEEDS_KEY = "needs a key: add one in Settings → Keys and pick it for this source"
+# Project-wide default for every connector request; a connector header of its own wins.
+USER_AGENT = "KPI-Monitor/1.0"
 
 
 def _had_keyed_run(session: Session, source_id: int, run_id: int) -> bool:
@@ -623,7 +625,8 @@ def run_source(
                     state = _KeyState(_exchange_key(connector, cred), _key_hosts(connector))
                     hooks = {"request": [state.on_request], "response": [state.on_response]}
                 try:
-                    with httpx.Client(timeout=60, follow_redirects=True, event_hooks=hooks) as client:
+                    with httpx.Client(timeout=60, follow_redirects=True, event_hooks=hooks,
+                                      headers={"User-Agent": USER_AGENT}) as client:
                         kwargs: dict = {}
                         if series is not None:
                             kwargs["series"] = series

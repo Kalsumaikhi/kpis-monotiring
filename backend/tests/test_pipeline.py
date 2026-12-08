@@ -326,3 +326,23 @@ def test_prune_spares_queued_raw_file(env, db_session, tmp_path):
     db_session.flush()
     raw_store.prune(db_session, src.id, 1)
     assert Path(old.raw_path).exists()
+
+
+def test_download_client_sends_project_user_agent(env, monkeypatch):
+    import httpx
+    import respx
+
+    src, conn, sf = env
+    seen = []
+
+    def download(client, dest):
+        with respx.mock:
+            route = respx.get("https://example.org/a").mock(return_value=httpx.Response(200))
+            client.get("https://example.org/a")
+            client.get("https://example.org/a", headers={"User-Agent": "Own/2"})
+            seen.extend(c.request.headers["User-Agent"] for c in route.calls)
+        dest.write_text("raw")
+
+    monkeypatch.setattr(conn, "download", download)
+    pipeline.run_source(sf, "fake")
+    assert seen == ["KPI-Monitor/1.0", "Own/2"]
