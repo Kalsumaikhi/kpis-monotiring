@@ -189,6 +189,7 @@ def _send(client: httpx.Client, url: str) -> httpx.Response:
 
 class UndpHdr:
     slug = "undp-hdr"
+    default_cron = "47 4 * * 6"  # weekly (Sat): the files change about twice a year
     name = "UNDP Human Development Reports"
     area = "social"
     access = "url"

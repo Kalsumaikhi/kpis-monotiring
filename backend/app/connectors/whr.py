@@ -152,6 +152,9 @@ class Whr:
     takes_config = True  # config["url"] overrides the link found on the data page
     attribution = ("Source: World Happiness Report (Helliwell, Layard, Sachs, De Neve, Aknin "
                    "& Wang, eds.), data for Figure 2.1, based on the Gallup World Poll")
+    # No open licence and proprietary Gallup data underneath: runs only once the user enables
+    # it (sync_sources creates it disabled).
+    requires_licence = True
 
     # --- download ------------------------------------------------------------------------
 

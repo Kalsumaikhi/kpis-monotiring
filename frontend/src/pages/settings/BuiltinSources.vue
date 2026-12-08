@@ -245,6 +245,9 @@ async function runNow(s: Source) {
               <span v-else class="muted" aria-label="No key option">—</span>
             </td>
             <td>
+              <div v-if="s.needs_licence" :data-test="`needs-licence-${s.slug}`" title="Enable it once you hold the licence or permission">
+                <StatusBadge status="needs_licence" />
+              </div>
               <template v-if="s.last_run">
                 <StatusBadge :status="s.needs_key ? 'needs_key' : s.last_run.status" />
                 <div v-if="s.needs_key"><a href="#logins" class="small" :data-test="`add-key-${s.slug}`">Add a key</a></div>

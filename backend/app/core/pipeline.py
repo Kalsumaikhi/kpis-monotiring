@@ -88,13 +88,13 @@ def _acquire_source_lock(session: Session, source_id: int) -> Callable[[], None]
 _URL = re.compile(r"https?://\S+")
 
 
-def _safe_error(e: Exception) -> str:
+def _safe_error(e: Exception, truncate: bool = True) -> str:
     """Error text for storage: URLs (which may embed secrets) redacted, truncated. An HTTP
     status error is reduced to its type and status code: its text quotes the request URL."""
     if isinstance(e, httpx.HTTPStatusError):
         return f"{type(e).__name__} (HTTP {e.response.status_code})"
-    msg = _URL.sub("<url>", f"{type(e).__name__}: {e}")
-    return msg[:2000]
+    msg = _URL.sub("<url>", f"{type(e).__name__}: {e}")  # redact, then truncate
+    return msg[:2000] if truncate else msg
 
 
 def _safe_prune(session: Session, source_id: int) -> None:
@@ -194,6 +194,12 @@ def _without_skip_marker(error: str | None) -> str:
     return error
 
 
+def is_incomplete(error: str | None) -> bool:
+    """Whether a run error marks an incomplete fetch, past any leading baseline markers (the
+    one rule the Incomplete badge and the Mattermost note share)."""
+    return _without_skip_marker(error).startswith(_INCOMPLETE)
+
+
 def _incomplete_note(session: Session, run: Run) -> str | None:
     """The run's warning when it became incomplete (the previous finished run was not)."""
     error = _without_skip_marker(run.error)
@@ -283,9 +289,12 @@ def _fail(session: Session, run_id: int, e: Exception, cred=None, message: str |
     session.rollback()
     run = session.get(Run, run_id)
     run.status = "failed"
-    run.error = creds.redact(message if message is not None else _safe_error(e), cred)
+    # Redact first, then truncate: a cut must never leave part of a secret behind.
+    error = message if message is not None else _safe_error(e, truncate=False)
+    error = creds.redact(error, cred)
     if sent is not None and sent is not cred:  # an exchanged token (base.py exchange_key)
-        run.error = creds.redact(run.error, sent)
+        error = creds.redact(error, sent)
+    run.error = error[:2000]
     run.finished_at = _now()
     session.commit()
     return run
@@ -681,10 +690,13 @@ def run_source(
             warnings = [creds.redact(w, cred) for w in parsed.warnings]
             if state is not None and state.cred is not cred:  # an exchanged token
                 warnings = [creds.redact(w, state.cred) for w in warnings]
-            new_release = (not force_hold and has_history and not key_baseline
-                       and _new_vintage(session, connector, source.id, run_id, parsed.vintage))
+            new_release = (not force_hold and from_raw is None and has_history
+                           and not key_baseline
+                           and _new_vintage(session, connector, source.id, run_id, parsed.vintage))
             if new_release:
-                warnings.insert(0, f"{NEW_RELEASE} {parsed.vintage}: values restated, "
+                # "; " separates the markers in run.error (_without_skip_marker).
+                shown = parsed.vintage.replace("; ", ", ")
+                warnings.insert(0, f"{NEW_RELEASE} {shown}: values restated, "
                                    "stored as a baseline")
             if not has_history or key_baseline or new_release:
                 status = "baseline"

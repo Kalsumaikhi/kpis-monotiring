@@ -15,7 +15,7 @@ from app.api.deps import get_session
 from app.api.routes_kpis import attribution_for
 from app.connectors import curated
 from app.connectors.registry import resolve_connector
-from app.core.pipeline import NEEDS_KEY, _supersede_held
+from app.core.pipeline import NEEDS_KEY, _supersede_held, is_incomplete
 from app.models import Change, DataPoint, Credential, Run, Source, WatchTarget
 
 router = APIRouter()
@@ -77,9 +77,13 @@ def _serialise(source: Source, last_run: Run | None, last_change_at, rows_tracke
         "credential_name": credential_name,
         "credential_supported": credential_supported,
         "logins_needed": logins_needed,
-        # The last run failed only because no key is picked (shown apart from a failure).
-        "needs_key": last_run is not None and last_run.status == "failed"
-        and last_run.error == NEEDS_KEY,
+        # The last run failed only because no key is picked (shown apart from a failure);
+        # cleared as soon as a key is picked, before the next run.
+        "needs_key": source.credential_id is None and last_run is not None
+        and last_run.status == "failed" and last_run.error == NEEDS_KEY,
+        # A source that runs only under the user's own licence or permission (requires_licence),
+        # still disabled as sync_sources created it.
+        "needs_licence": bool(getattr(connector, "requires_licence", False)) and not source.enabled,
         "supports_series": supports_series,
         "series": curated.curated_series(source, connector.DEFAULT_SERIES) if supports_series else None,
         "default_series": list(connector.DEFAULT_SERIES) if supports_series else None,
@@ -131,21 +135,21 @@ def _noisy_counts(session: Session) -> dict[int, int]:
 
 
 def _incomplete_ids(session: Session) -> set[int]:
-    """Sources whose latest finished run (not failed) has an 'incomplete:' error."""
-    return set(
-        session.execute(
-            text(
-                """
-                SELECT source_id FROM (
-                    SELECT DISTINCT ON (source_id) source_id, status, error FROM runs
-                    WHERE status NOT IN ('queued', 'running', 'approve_queued')
-                    ORDER BY source_id, id DESC
-                ) latest
-                WHERE status <> 'failed' AND error LIKE 'incomplete:%'
-                """
-            )
-        ).scalars()
-    )
+    """Sources whose latest finished run (not failed) is incomplete: its error starts with
+    'incomplete:' once the leading baseline markers are stripped (pipeline.is_incomplete)."""
+    rows = session.execute(
+        text(
+            """
+            SELECT source_id, error FROM (
+                SELECT DISTINCT ON (source_id) source_id, status, error FROM runs
+                WHERE status NOT IN ('queued', 'running', 'approve_queued')
+                ORDER BY source_id, id DESC
+            ) latest
+            WHERE status <> 'failed' AND error IS NOT NULL
+            """
+        )
+    ).all()
+    return {sid for sid, error in rows if is_incomplete(error)}
 
 
 @router.get("/sources")

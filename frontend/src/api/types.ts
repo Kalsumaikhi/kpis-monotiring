@@ -45,6 +45,8 @@ export interface Source {
   // Curated portals: the tracked series ids (series/default_series are null otherwise)
   // The last run failed only because no key is picked (not a fetch failure)
   needs_key?: boolean
+  // Disabled, and it runs only under the user's own licence or permission (SIPRI, WHR)
+  needs_licence?: boolean
   supports_series?: boolean
   series?: string[] | null
   default_series?: string[] | null

@@ -85,6 +85,7 @@ def _retryable(outcome: int | str) -> bool:
 
 class Uis:
     slug = "uis"
+    default_cron = "53 5 * * 1"  # weekly (Mon): UIS publishes a few releases a year
     name = "UNESCO Institute for Statistics (UIS)"
     area = "cultural"
     access = "api"

@@ -121,7 +121,12 @@ def _decode(data: bytes) -> str:
 
 class SipriArmsTransfers:
     slug = "sipri-at"
-    attribution = "Source: SIPRI Arms Transfers Database"
+    default_cron = "11 5 * * 2"  # weekly (Tue): the database is updated once a year
+    attribution = ("Information from the Stockholm International Peace Research Institute "
+                   "(SIPRI) Arms Transfers Database, https://www.sipri.org/databases/armstransfers")
+    # A full ingest exceeds SIPRI's fair-use allowance: runs only once the user, who holds
+    # the licence or permission, enables it (sync_sources creates it disabled).
+    requires_licence = True
     name = "SIPRI Arms Transfers Database"
     area = "military"
     access = "url"

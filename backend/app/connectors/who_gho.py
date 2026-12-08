@@ -88,6 +88,7 @@ UNREACHABLE_AFTER = 3  # retryable series failures in a row that fail the run
 
 class WhoGho:
     slug = "who-gho"
+    default_cron = "17 5 * * 5"  # weekly (Fri): WHO updates indicators irregularly
     name = "WHO Global Health Observatory"
     area = "social"
     access = "api"

@@ -21,6 +21,8 @@ const MAP: Record<string, { label: string; tone: Tone; icon: Icon }> = {
   login_needed: { label: 'Login needed', tone: 'warn', icon: 'lock' },
   // A source's last run failed only because no key is picked (Source.needs_key)
   needs_key: { label: 'Needs a key', tone: 'warn', icon: 'key' },
+  // A disabled built-in source that runs only under the user's own licence (Source.needs_licence)
+  needs_licence: { label: 'Needs a licence', tone: 'muted', icon: 'lock' },
   never: { label: 'Not checked yet', tone: 'muted', icon: 'clock' },
 }
 

@@ -94,6 +94,7 @@ class _SeriesFailed(Exception):
 
 class Owid:
     slug = "owid"
+    default_cron = "23 5 * * 0"  # weekly (Sun): charts update at their providers' pace
     name = "Our World in Data"
     area = "mixed"
     access = "url"

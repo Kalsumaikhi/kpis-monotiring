@@ -438,6 +438,16 @@ describe('BuiltinSources', () => {
     expect(w.text()).not.toContain('Failed')
     expect(w.get('[data-test=add-key-fred]').attributes('href')).toBe('#logins')
   })
+  it('a disabled source that needs a licence shows Needs a licence, before and after runs', async () => {
+    apiGet.mockResolvedValue([
+      { ...src('sipri-at', 'api'), enabled: false, needs_licence: true, last_run: null },
+      { ...src('whr', 'url'), needs_licence: false, last_run: null },
+    ])
+    const w = mount(BuiltinSources)
+    await flushPromises()
+    expect(w.find('[data-test=needs-licence-sipri-at]').text()).toContain('Needs a licence')
+    expect(w.find('[data-test=needs-licence-whr]').exists()).toBe(false)
+  })
   it('reset to defaults confirms the removal, sends null and shows the defaults', async () => {
     apiGet.mockResolvedValue([curated()])
     apiSend.mockResolvedValue({ slug: 'fred', enabled: true, cron: '0 3 * * 1', credential_id: null, series: ['GDP', 'UNRATE'] })

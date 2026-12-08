@@ -71,6 +71,10 @@ class Connector(Protocol):
     # Optional: `requires_key: bool = False`. True for a source that must never be fetched
     # anonymously (its terms or API need the user's key): with no key set the run fails before
     # any request with pipeline.NEEDS_KEY. Set it together with credential_hosts.
+    # Optional: `requires_licence: bool = False`. True for a source whose full ingest needs the
+    # user's own licence or permission (SIPRI's fair-use limit, WHR's unlicensed data):
+    # sync_sources creates its row disabled, and the API reports needs_licence while it stays
+    # disabled. An existing row's enabled flag is never changed.
     # Optional: `exchange_key(client, cred) -> credentials.Credential` for a key that must be
     # traded for a short-lived token first (ACLED's OAuth password grant). The pipeline calls it
     # after loading the key, before download, on a client without key hooks that refuses any

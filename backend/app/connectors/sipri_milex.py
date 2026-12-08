@@ -87,7 +87,11 @@ def _year(v) -> int | None:
 
 class SipriMilex:
     slug = "sipri-milex"
-    attribution = "Source: SIPRI Military Expenditure Database"
+    attribution = ("Information from the Stockholm International Peace Research Institute "
+                   "(SIPRI) Military Expenditure Database, https://doi.org/10.55163/CQGC9685")
+    # A full ingest exceeds SIPRI's fair-use allowance: runs only once the user, who holds
+    # the licence or permission, enables it (sync_sources creates it disabled).
+    requires_licence = True
     name = "SIPRI Military Expenditure Database"
     area = "military"
     access = "url"

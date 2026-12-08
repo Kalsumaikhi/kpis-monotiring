@@ -37,7 +37,8 @@ def test_registered():
     c = CONNECTORS["sipri-at"]
     assert c.raw_suffix == ".zip"
     assert c.area == "military"
-    assert c.attribution == "Source: SIPRI Arms Transfers Database"
+    assert c.attribution.startswith("Information from the Stockholm International Peace "
+                                    "Research Institute (SIPRI) Arms Transfers Database")
 
 
 def test_parse_rows():
