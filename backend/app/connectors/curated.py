@@ -139,14 +139,16 @@ def seen_series(session: Session, source) -> list[str]:
 
 def check_staged_series(session: Session, result: ParseResult, current: Sequence[str]) -> None:
     """Backstop after staging: drop rows of series not in ``current`` (the source's list now),
-    then, if the parse is complete, mark each requested series that has no rows as failed
+    then, if the parse is complete, mark each series of ``current`` that has no rows as failed
     ("no rows") through ``apply_series_failures`` (raises when none has rows)."""
     session.execute(text("DELETE FROM staging WHERE NOT (dataset = ANY(CAST(:cur AS text[])))"),
                     {"cur": list(current)})
     if not result.complete:
         return  # the connector already said which series failed
-    cur = set(current)
-    requested = [s for s in (result.series if result.series is not None else current) if s in cur]
+    # Every series of the current list, not only those the raw file asked for: a stale
+    # --from-raw re-parse of a file fetched before a series was added must not read that
+    # series' stored rows as removed.
+    requested = list(current)
     have = set(session.scalars(text("SELECT DISTINCT dataset FROM staging")))
     apply_series_failures(result, {s: "no rows" for s in requested if s not in have}, requested)
 

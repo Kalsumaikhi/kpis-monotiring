@@ -582,3 +582,16 @@ def test_reorder_only_series_edit_supersedes_nothing(cur, db_session, client):
     assert r.status_code == 200 and r.json()["series"] == ["B", "A"]
     db_session.expire_all()
     assert db_session.get(Run, held.id).status == "suspect_pending"
+
+
+def test_from_raw_stale_file_missing_current_series_is_incomplete(cur, db_session, client):
+    """A --from-raw re-parse of a file fetched before a series was added must not read the
+    series' stored rows as removed: the backstop checks the current list."""
+    src, conn, sf = cur
+    old = pipeline.run_source(sf, "cur")  # raw file lists A, B
+    client.patch("/api/sources/cur", json={"series": ["A", "B", "C"]})
+    assert pipeline.run_source(sf, "cur").status == "no_change"
+    run = pipeline.run_source(sf, "cur", from_raw=old.raw_path)
+    assert run.removed == 0 and _changes(db_session, src.id) == 0
+    assert run.error.startswith("incomplete: 1 of 3 series failed: C (no rows)")
+    assert set(_points(db_session, src.id)) == {"A", "B", "C"}
