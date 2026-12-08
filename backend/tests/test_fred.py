@@ -341,3 +341,31 @@ def test_pipeline_unknown_series_is_incomplete(piped, db_session):
     run = pipeline.run_source(sf, "fred")
     assert run.status == "baseline", run.error
     assert "incomplete: 1 of 2 series failed: NOPE (unknown id)" in run.error
+
+
+# --- final wave: 429 -----------------------------------------------------------------------
+
+@respx.mock
+def test_429_backs_off_once_honouring_retry_after_then_succeeds(fred, tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr("app.connectors.fred.time.sleep", waits.append)
+    respx.get(SERIES_URL, params={"series_id": "UNRATE"}).mock(side_effect=[
+        httpx.Response(429, headers={"Retry-After": "7"}),
+        httpx.Response(200, json=_fx("series_UNRATE.json"))])
+    respx.get(OBS_URL, params={"series_id": "UNRATE"}).mock(
+        return_value=httpx.Response(200, json=_fx("obs_UNRATE.json")))
+    res = fred.parse(_download(fred, tmp_path, ["UNRATE"]))
+    assert res.complete is True and waits == [7.0]
+
+
+@respx.mock
+def test_429_twice_fails_that_series_and_caps_the_wait(fred, tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr("app.connectors.fred.time.sleep", waits.append)
+    respx.get(SERIES_URL, params={"series_id": "GDPC1"}).mock(
+        return_value=httpx.Response(429, headers={"Retry-After": "3600"}))
+    _mock_series("UNRATE")
+    res = fred.parse(_download(fred, tmp_path, ["GDPC1", "UNRATE"]))
+    assert res.complete is False
+    assert res.warnings[0].startswith("incomplete: 1 of 2 series failed: GDPC1 (HTTP 429)")
+    assert waits == [30.0]

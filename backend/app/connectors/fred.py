@@ -19,6 +19,9 @@ Verified 2026-11-28 (docs at fred.stlouisfed.org/docs/api/, live calls without a
   fails the run (never a silent partial series).
 - Rate limit: 120 requests a minute, then 429 and possibly a temporary block. Two requests
   per series with a pause between requests keeps a run of the default list well under it.
+  On a 429 the request is retried once after Retry-After seconds (capped at 30; 30 when the
+  header is missing); a second 429 fails that series (incomplete run; on a later page of a
+  paged series, the run fails, as for any failed page).
 - Missing values are ``"."``.
 - Terms (fred.stlouisfed.org/docs/api/terms_of_use.html): use needs a registered key; data
   series may be owned by third parties (copyrighted ones say "Copyright" in their notes);
@@ -76,6 +79,14 @@ _PERIOD = {
 }
 
 
+MAX_RETRY_AFTER = 30.0  # seconds; also the wait when a 429 gives no usable Retry-After
+
+
+def _retry_after(resp: httpx.Response) -> float:
+    ra = resp.headers.get("Retry-After", "").strip()
+    return min(float(ra), MAX_RETRY_AFTER) if ra.isdigit() else MAX_RETRY_AFTER
+
+
 class Fred:
     slug = "fred"
     name = "FRED (St. Louis Fed)"
@@ -116,13 +127,19 @@ class Fred:
     def _get(self, client: httpx.Client, path: str, params: dict) -> tuple[dict | None, str | None]:
         """One API call: (JSON body, None), or (None, per-series reason). Raises for a
         failure of the whole run. Never lets URL or exception text out (the key is in it)."""
-        if self.PAUSE:
-            time.sleep(self.PAUSE)
-        try:
-            resp = client.get(f"{API}/{path}", params={**params, "file_type": "json"},
-                              headers=HEADERS)
-        except httpx.HTTPError as e:
-            raise RuntimeError(f"FRED request failed ({type(e).__name__})") from None
+        for attempt in (0, 1):
+            if self.PAUSE:
+                time.sleep(self.PAUSE)
+            try:
+                resp = client.get(f"{API}/{path}", params={**params, "file_type": "json"},
+                                  headers=HEADERS)
+            except httpx.HTTPError as e:
+                raise RuntimeError(f"FRED request failed ({type(e).__name__})") from None
+            if resp.status_code != 429:
+                break
+            if attempt:  # a second 429 in a row: this series fails, the run goes on
+                return None, "HTTP 429"
+            time.sleep(_retry_after(resp))  # back off once
         try:
             body = resp.json()
         except ValueError:
