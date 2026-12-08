@@ -35,6 +35,19 @@ Verified 2026-11-28 to 2026-12-02 (live requests):
 - Update cadence: per dataflow (monthly CLI/CPI/unemployment, quarterly QNA, annual others).
 - Not used: attributes other than UNIT_MULT (OBS_STATUS, DECIMALS, BASE_PER, ...).
 
+Catalogue search and check (Claude assistant; connectors/search.py), verified live
+2026-12-08:
+- search: ``GET /dataflow/all/all/latest?detail=allstubs`` with Accept
+  ``application/vnd.sdmx.structure+json; version=1.0``: ``data.dataflows`` lists 1555 flows
+  (``agencyID``, ``id``, ``name``, ``version``), about 1.7 MB (without ``allstubs`` about
+  6 MB). Filtered locally: every query word in the name or id. The id proposed is
+  ``AGENCY,DSD@DF`` without a version, like the defaults.
+- check: ``GET /dataflow/{agency}/{DSD@DF}/{version|latest}`` (the ``@`` may be
+  percent-encoded; an unknown flow is 404 "No Results Found"), then one filtered
+  ``/data/...?format=csvfile&lastNObservations=1`` (the last observation of each matching
+  series; a key matching nothing is 404 "NoRecordsFound"). The latest TIME_PERIOD and one
+  of its values are reported.
+
 Series id (user-editable): ``AGENCY,DSD@DF[,VERSION][/KEY]``, e.g.
 ``OECD.SDD.STES,DSD_STES@DF_CLI/.M.LI+BCICP+CCICP......``. A dataflow ref that does not
 resolve is reported as a failed series.
@@ -42,6 +55,7 @@ resolve is reported as a failed series.
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import re
@@ -54,6 +68,7 @@ from urllib.parse import quote
 import httpx
 
 from app.connectors import curated, sdmx
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, ParseResult
 from app.core.canonical import RawRow
 
@@ -64,6 +79,7 @@ _REF = re.compile(r"[A-Za-z0-9_.\-]+,[A-Za-z0-9_.@\-]+(?:,[0-9][0-9.]*)?")
 _KEY = re.compile(r"[A-Za-z0-9_+.*@\-]*")
 _CHUNK = 1 << 20
 RATE_LIMITED = "rate limited (skipped)"
+STRUCTURE = {"Accept": "application/vnd.sdmx.structure+json; version=1.0"}
 
 DEFAULT_SERIES: tuple[str, ...] = (
     # national accounts
@@ -176,6 +192,53 @@ class Oecd:
                     indent=1))
         finally:
             part.unlink(missing_ok=True)
+
+    # --- catalogue search and check (assistant) ---------------------------------------------
+
+    def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
+        body = lookup.get_json(client, f"{BASE}/dataflow/all/all/latest",
+                               params={"detail": "allstubs"}, headers=STRUCTURE)
+        ws = lookup.words(query)
+        out = []
+        for f in (body.get("data") or {}).get("dataflows") or []:
+            if not isinstance(f, dict) or not f.get("agencyID") or not f.get("id"):
+                continue
+            ref = f"{f['agencyID']},{f['id']}"
+            if lookup.matches(ws, f.get("name"), ref):
+                out.append(lookup.entry(ref, f.get("name")))
+                if len(out) == lookup.MAX_RESULTS:
+                    break
+        return out
+
+    def check(self, client: httpx.Client, series_id: str, key=None) -> dict:
+        try:
+            ref, key_filter = split_id(series_id)
+        except ValueError:
+            return lookup.not_found("malformed id")
+        agency, flow, *version = ref.split(",")
+        resp = lookup.get(client, "/".join((
+            f"{BASE}/dataflow", quote(agency, safe=""), quote(flow, safe=""),
+            quote(version[0] if version else "latest", safe=""))), headers=STRUCTURE)
+        if resp.status_code == 404:
+            return lookup.not_found("unknown id")
+        resp.raise_for_status()
+        flows = (resp.json().get("data") or {}).get("dataflows") or [{}]
+        name = flows[0].get("name") if isinstance(flows[0], dict) else None
+        url = f"{BASE}/data/{quote(ref, safe='')}/{quote(key_filter, safe='+')}"
+        resp = lookup.get(client, url,
+                          params={"format": "csvfile", "lastNObservations": 1},
+                          headers={"Accept": HEADERS["Accept"]})
+        if resp.status_code == 404:
+            return lookup.not_found(_error_reason(404, resp.content[:4096]), name)
+        resp.raise_for_status()
+        latest: tuple[str, str] | None = None
+        for row in csv.DictReader(io.StringIO(resp.content.decode("utf-8-sig"))):
+            period, value = row.get("TIME_PERIOD") or "", row.get("OBS_VALUE") or ""
+            if period and (latest is None or period > latest[0]):
+                latest = (period, value)
+        if latest is None:
+            return lookup.not_found("no observations", name)
+        return lookup.checked(name, latest[0], latest[1] or None)
 
     def parse(self, raw: Path) -> ParseResult:
         with zipfile.ZipFile(raw) as z:

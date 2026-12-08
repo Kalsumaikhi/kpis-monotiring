@@ -45,6 +45,13 @@ https://api.uis.unesco.org/api/public/documentation/):
   spending, attainment, student mobility), culture (cultural employment, heritage spending;
   the culture theme holds only about 30 small indicators) and R&D (GERD, researchers).
 
+Catalogue search and check (Claude assistant; connectors/search.py), verified live
+2026-12-08: ``GET /api/public/definitions/indicators`` (no version: the default one) lists
+the 5556 indicators (about 2 MB, 80 KB gzipped) with ``indicatorCode``, ``name``, ``theme``,
+``lastDataUpdate`` and ``dataAvailability.timeLine`` ``{min, max}`` (years). search filters
+it locally (every query word in the name or code); check finds the code there and reports
+``timeLine.max`` as the latest period, without fetching data (``fetched`` False).
+
 Keys: two rows with the same key (dataset, indicator, country, period, dims) but different
 values raise DuplicateKeyError in the pipeline (core/diff.py) and fail the run loudly; they
 are never silently collapsed.
@@ -66,6 +73,7 @@ from pathlib import Path
 import httpx
 
 from app.connectors import curated
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, ParseResult
 from app.core.canonical import RawRow
 
@@ -117,6 +125,40 @@ class Uis:
         "EXPGDP.TOT",  # GERD, % of GDP
         "RESDEN.INHAB.TFTE",  # researchers per million inhabitants
     )
+
+    # --- catalogue search and check (assistant) ---------------------------------------------
+
+    def _definitions(self, client: httpx.Client) -> list[dict]:
+        body = lookup.get_json(client, f"{API}/definitions/indicators",
+                               headers={"Accept": "application/json"})
+        if not isinstance(body, list):
+            raise ValueError("UIS indicator definitions are not a list")
+        return [d for d in body if isinstance(d, dict) and d.get("indicatorCode")]
+
+    @staticmethod
+    def _years(d: dict) -> dict:
+        line = (d.get("dataAvailability") or {}).get("timeLine") or {}
+        return line if isinstance(line, dict) else {}
+
+    def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
+        ws = lookup.words(query)
+        out = []
+        for d in self._definitions(client):
+            if lookup.matches(ws, d.get("name"), d["indicatorCode"]):
+                years = self._years(d)
+                coverage = (f"{years['min']}-{years['max']}"
+                            if years.get("min") and years.get("max") else None)
+                out.append(lookup.entry(d["indicatorCode"], d.get("name"), None, coverage))
+                if len(out) == lookup.MAX_RESULTS:
+                    break
+        return out
+
+    def check(self, client: httpx.Client, series_id: str, key=None) -> dict:
+        for d in self._definitions(client):
+            if d["indicatorCode"] == series_id:
+                return lookup.checked(d.get("name"), self._years(d).get("max"), None,
+                                      fetched=False)
+        return lookup.not_found("unknown id")
 
     # --- download ------------------------------------------------------------------------
 

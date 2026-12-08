@@ -1,0 +1,25 @@
+{
+ "@odata.context": "https://ghoapi.azureedge.net/api/$metadata#Indicator",
+ "value": [
+  {
+   "IndicatorCode": "WHOSIS_000015",
+   "IndicatorName": "Life expectancy at age 60 (years)",
+   "Language": "EN"
+  },
+  {
+   "IndicatorCode": "WHOSIS_000002",
+   "IndicatorName": "Healthy life expectancy (HALE) at birth (years)",
+   "Language": "EN"
+  },
+  {
+   "IndicatorCode": "WHOSIS_000001",
+   "IndicatorName": "Life expectancy at birth (years)",
+   "Language": "EN"
+  },
+  {
+   "IndicatorCode": "WHOSIS_000007",
+   "IndicatorName": "Healthy life expectancy (HALE) at age 60 (years)",
+   "Language": "EN"
+  }
+ ]
+}

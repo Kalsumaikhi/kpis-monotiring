@@ -13,6 +13,14 @@ Verified 2026-11-24:
 - WDISeries.csv header starts: Series Code, Topic, Indicator Name, Short definition,
   Long definition, Unit of measure, ... (Unit of measure is mostly empty).
 Aggregates and regions (e.g. AFE, WLD) are kept as-is.
+
+Catalogue search (Claude assistant; connectors/search.py), verified live 2026-12-08:
+``GET https://api.worldbank.org/v2/sources/2/concepts/series/search/<query>?format=json``
+(source 2 = WDI) answers ``{total, source: [{concept: [{id: "Series", variable: [{id,
+metatype: [{id, value}]}]}]}]}``. Each variable carries only the metadata fields that
+matched, so a series whose name did not match has no ``IndicatorName``; those are left out.
+(``/v2/sources/2/search/<q>`` also matches footnotes: about 500 KB per query.) There is no
+check: WDI is a whole-dataset source.
 """
 
 from __future__ import annotations
@@ -20,13 +28,16 @@ from __future__ import annotations
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import pandas as pd
 
 from app.core.canonical import RawRow
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, ParseResult
 
+SEARCH = "https://api.worldbank.org/v2/sources/2/concepts/series/search"
 URL = "https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip"
 DATA_FILE = "WDICSV.csv"
 SERIES_FILE = "WDISeries.csv"
@@ -46,6 +57,23 @@ class WorldBankWDI:
     area = "economic"
     access = "api"
     raw_suffix = ".zip"
+
+    def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
+        body = lookup.get_json(
+            client, f"{SEARCH}/{quote(' '.join(lookup.words(query)), safe='')}",
+            params={"format": "json"})
+        out = []
+        for src in (body.get("source") or []) if isinstance(body, dict) else []:
+            for concept in src.get("concept") or []:
+                if concept.get("id") != "Series":
+                    continue
+                for v in concept.get("variable") or []:
+                    meta = {m.get("id"): m.get("value") for m in v.get("metatype") or []
+                            if isinstance(m, dict)}
+                    if v.get("id") and meta.get("IndicatorName"):
+                        out.append(lookup.entry(v["id"], meta["IndicatorName"],
+                                                meta.get("Unitofmeasure")))
+        return out[:lookup.MAX_RESULTS]
 
     def download(self, client: httpx.Client, dest: Path) -> None:
         with client.stream("GET", URL, follow_redirects=True) as resp:

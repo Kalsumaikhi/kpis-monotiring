@@ -46,6 +46,17 @@ Verified 2026-12-02 on ourworldindata.org:
   2026-12-02; economic, social, conflict/military and political charts, hence area
   "mixed" (spec §3).
 
+Catalogue search and check (Claude assistant; connectors/search.py), verified live
+2026-12-08:
+- search: ``GET https://ourworldindata.org/api/search?q=<query>`` (the site's own search
+  endpoint; not a documented API) answers ``{query, results: [{title, slug, variantName,
+  source, type, url, ...}], nbHits, hitsPerPage: 20}``. Only ``type == "chart"`` results are
+  kept; ``source`` goes in ``coverage``.
+- check: ``<slug>.config.json`` (title); multi-dimensional charts answer 404 there, so a 404
+  falls back to ``<slug>.metadata.json`` (``chart.title``); 404 on both means an unknown
+  slug. A redirect (renamed chart) is reported, not followed. Nothing is fetched
+  (``fetched`` False).
+
 Rows: dataset = chart slug; indicator = "<slug>:<column short name>" (several charts share
 columns such as population_historical, and an indicator code must belong to one series);
 country = ISO3 from ``code``; OWID_WRL is kept as "World" and OWID_KOS becomes XKX; other
@@ -69,6 +80,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import httpx
 
 from app.connectors import curated
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, ParseResult
 from app.core.canonical import RawRow
 
@@ -134,6 +146,40 @@ class Owid:
     )
     PAUSE = 0.5  # seconds before each request
     RETRY_PAUSE = 5.0  # seconds before the one retry of a 429/5xx without Retry-After
+
+    # --- catalogue search and check (assistant) ---------------------------------------------
+
+    def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
+        body = lookup.get_json(client, "https://ourworldindata.org/api/search",
+                               params={"q": query})
+        out = []
+        for r in body.get("results") or []:
+            if not isinstance(r, dict) or r.get("type") != "chart":
+                continue
+            slug = str(r.get("slug") or "")
+            if not _SLUG.match(slug):
+                continue
+            name = str(r.get("title") or slug)
+            if r.get("variantName"):
+                name += f" ({r['variantName']})"
+            out.append(lookup.entry(slug, name, None, r.get("source")))
+        return out[:lookup.MAX_RESULTS]
+
+    def check(self, client: httpx.Client, series_id: str, key=None) -> dict:
+        if not _SLUG.match(series_id):
+            return lookup.not_found("malformed id")
+        for suffix in (".config.json", ".metadata.json"):
+            resp = lookup.get(client, f"{SITE}/{quote(series_id, safe='')}{suffix}")
+            if resp.is_redirect:
+                return lookup.not_found("chart was renamed (redirect)")
+            if resp.status_code == 404:
+                continue
+            resp.raise_for_status()
+            body = resp.json()
+            title = body.get("title") if suffix == ".config.json" else \
+                (body.get("chart") or {}).get("title")
+            return lookup.checked(title, None, None, fetched=False)
+        return lookup.not_found("unknown id")
 
     # --- download ------------------------------------------------------------------------
 

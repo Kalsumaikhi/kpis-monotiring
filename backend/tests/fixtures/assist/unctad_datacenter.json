@@ -1,0 +1,176 @@
+[
+ {
+  "id": 45,
+  "title": "International trade",
+  "reports": [],
+  "subFolders": [
+   {
+    "id": 1,
+    "title": "Trade in merchandise",
+    "reports": [
+     {
+      "id": 2650,
+      "version": 10011,
+      "title": "Merchandise: Trade - Annual",
+      "lastUpdatedDate": "2026-10-08T12:58:00",
+      "category": "International trade in goods and services",
+      "keywords": "Export,import,value,share,merchandise,trade",
+      "notes": "<p><strong>Description</strong>:<br />\r\nThis table shows the value of total merchandise exports and ",
+      "name": "US.TradeMerchTotal",
+      "order": 3
+     },
+     {
+      "id": 2649,
+      "version": 10011,
+      "title": "Merchandise: Trade balance - Annual",
+      "lastUpdatedDate": "2026-10-08T12:58:00",
+      "category": "International trade in goods and services",
+      "keywords": "Export, import, value, share, balance, merchandise, trade",
+      "notes": "<p><span style=\"font-weight: bold;\">Description: </span><br />\r\nThis table shows the trade balance, ",
+      "name": "US.TradeMerchBalance",
+      "order": 4
+     },
+     {
+      "id": 2612,
+      "version": 10019,
+      "title": "Merchandise: Trade volume - Growth rates - Quarterly (analytical)",
+      "lastUpdatedDate": "2026-10-08T12:58:00",
+      "category": "International trade in goods and services",
+      "keywords": "International, merchandise, trade, trend, volume, growth, indices",
+      "notes": "<p><strong>Description:</strong><br />\r\nThis table presents quarterly statistics on world total merc",
+      "name": "US.MerchVolumeQuarterly",
+      "order": 5
+     }
+    ],
+    "subFolders": []
+   },
+   {
+    "id": 5,
+    "title": "Trade in services",
+    "reports": [
+     {
+      "id": 2672,
+      "version": 10010,
+      "title": "Services: Trade by main category - Quarterly",
+      "lastUpdatedDate": "2026-10-30T16:04:00",
+      "category": "International trade in goods and services",
+      "keywords": "Services, exports, imports, seasonal, adjustment, trade, transport, travel, quarterly, growth, BPM6",
+      "notes": "<p><strong>Description: </strong></p><p>This table provides the latest available figures on quarterl",
+      "name": "US.TotAndComServicesQuarterly",
+      "order": 19
+     },
+     {
+      "id": 2544,
+      "version": 10005,
+      "title": "Services: Trade by category - Annual",
+      "lastUpdatedDate": "2026-07-23T11:34:00",
+      "category": "International trade in goods and services",
+      "keywords": "services, exports, imports, trade, transport, travel, sector, category",
+      "notes": "<p><strong>Description:</strong><br />\r\nThis table presents annual statistics on international trade",
+      "name": "US.TradeServCatTotal",
+      "order": 20
+     },
+     {
+      "id": 2545,
+      "version": 10005,
+      "title": "Services: Bilateral trade by category - Annual",
+      "lastUpdatedDate": "2026-07-23T11:34:00",
+      "category": "International trade in goods and services",
+      "keywords": "services, exports, imports, trade, bilateral, partner, transport, travel, sector, category",
+      "notes": "<p><strong>Description:&nbsp;</strong><br />\r\nThis table presents annual statistics on international",
+      "name": "US.TradeServCatByPartner",
+      "order": 21
+     }
+    ],
+    "subFolders": []
+   }
+  ]
+ },
+ {
+  "id": 34,
+  "title": "Economy, investment and finance",
+  "reports": [],
+  "subFolders": [
+   {
+    "id": 12,
+    "title": "National accounts",
+    "reports": [
+     {
+      "id": 2471,
+      "version": 10003,
+      "title": "Gross domestic product: Total and per capita - Annual",
+      "lastUpdatedDate": "2026-06-26T12:34:00",
+      "category": "Economic trends",
+      "keywords": "Total GDP, per capita, nominal, real",
+      "notes": "<p><span style=\"font-weight: bold;\">Description: </span><br />\r\nThis table provides information on g",
+      "name": "US.GDPTotal",
+      "order": 37
+     },
+     {
+      "id": 2174,
+      "version": 10004,
+      "title": "Gross domestic product: By expenditure and by sector - Annual",
+      "lastUpdatedDate": "2026-03-06T15:28:00",
+      "category": "Economic trends",
+      "keywords": "GDP, breakdown, expenditure, economic activity",
+      "notes": "<p><span style=\"font-weight: bold;\">Description:</span><br />\r\nThis table presents gross domestic pr",
+      "name": "US.GDPComponent",
+      "order": 38
+     },
+     {
+      "id": 543,
+      "version": 10001,
+      "title": "DISCONTINUED - Nominal GNI, total and per capita, annual",
+      "lastUpdatedDate": "2023-07-18T16:51:00",
+      "category": "Economic trends",
+      "keywords": "GNI, per capita, nominal",
+      "notes": "<p><span style=\"font-weight: bold;\">Description:</span><br />\r\nThis table presents total and per cap",
+      "name": "US.GNI",
+      "order": 39
+     }
+    ],
+    "subFolders": []
+   },
+   {
+    "id": 11,
+    "title": "Investment and balance of payments",
+    "reports": [
+     {
+      "id": 2575,
+      "version": 10005,
+      "title": "Balance of payments: Goods and services trade - Annual",
+      "lastUpdatedDate": "2026-09-01T06:44:00",
+      "category": "International trade in goods and services",
+      "keywords": "trade, goods, services",
+      "notes": "<p><b><span lang=\"EN-US\">Description: <o:p></o:p></span></b><br />\r\n<span lang=\"EN-US\">This table is",
+      "name": "US.GoodsAndServicesBpm6",
+      "order": 41
+     },
+     {
+      "id": 2576,
+      "version": 10005,
+      "title": "Balance of payments: Goods and services trade balance indicators - Annual",
+      "lastUpdatedDate": "2026-09-01T06:44:00",
+      "category": "International trade in goods and services",
+      "keywords": "Trade, indicators, balances",
+      "notes": "<p><b><span style=\"color: black;\">Description: <o:p></o:p></span></b><br />\r\n<span style=\"color: bla",
+      "name": "US.GoodsAndServBalanceBpm6",
+      "order": 42
+     },
+     {
+      "id": 2574,
+      "version": 10005,
+      "title": "Balance of payments: Goods and services trade openness indicators - Annual",
+      "lastUpdatedDate": "2026-09-01T06:44:00",
+      "category": "International trade in goods and services",
+      "keywords": "Trade, Indicators, Exports, Imports",
+      "notes": "<p><b><span lang=\"EN-US\" style=\"color: black;\">Description: <o:p></o:p></span></b><br />\r\n<span lang",
+      "name": "US.GoodsAndServTradeOpennessBpm6",
+      "order": 43
+     }
+    ],
+    "subFolders": []
+   }
+  ]
+ }
+]

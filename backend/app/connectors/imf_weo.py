@@ -13,6 +13,12 @@ Verified 2026-11-24 against the live API:
 - `source` looks like "World Economic Outlook (October 2026)" and is the only release label the
   API reports.
 
+Catalogue search (Claude assistant; connectors/search.py): the ``indicators`` list above,
+filtered locally (every query word in the label, code or dataset). A live check on
+2026-12-08 got HTTP 403 (Akamai "Access Denied") from www.imf.org in the build environment,
+so the format relied on is the one verified on 2026-11-24 (tests/fixtures/imf). No check:
+IMF is a whole-dataset source.
+
 Design choices:
 - All indicators in the list are fetched, not only WEO. RawRow.dataset is the indicator's
   `dataset` field (fallback "IMF").
@@ -36,6 +42,7 @@ from pathlib import Path
 
 import httpx
 
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, ParseResult
 from app.core.canonical import RawRow
 
@@ -63,6 +70,18 @@ class ImfWeo:
     area = "economic"
     access = "api"
     raw_suffix = ".json"
+
+    def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
+        body = lookup.get_json(client, f"{BASE}/indicators")
+        ws = lookup.words(query)
+        out = []
+        for code, ind in ((body.get("indicators") or {}) if isinstance(body, dict) else {}).items():
+            if not code or not code.strip() or not isinstance(ind, dict):
+                continue
+            if lookup.matches(ws, ind.get("label"), code, ind.get("dataset")):
+                out.append(lookup.entry(code, _clean(ind.get("label")), _clean(ind.get("unit")),
+                                        _clean(ind.get("source"))))
+        return out[:lookup.MAX_RESULTS]
 
     def download(self, client: httpx.Client, dest: Path) -> None:
         state = {"first": True}

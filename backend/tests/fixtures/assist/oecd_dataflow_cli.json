@@ -1,0 +1,75 @@
+{
+ "data": {
+  "dataflows": [
+   {
+    "id": "DSD_STES@DF_CLI",
+    "version": "4.1",
+    "agencyID": "OECD.SDD.STES",
+    "isFinal": true,
+    "name": "Composite leading indicators",
+    "names": {
+     "en": "Composite leading indicators"
+    },
+    "description": "The composite leading indicator is a times series, formed by aggregating a variety of component indicators which show a ",
+    "descriptions": {
+     "en": "The composite leading indicator is a times series, formed by aggregating a variety of component indicators which show a "
+    },
+    "annotations": [
+     {
+      "type": "NonProductionDataflow",
+      "text": "true",
+      "texts": {
+       "en": "true"
+      }
+     },
+     {
+      "id": "@SDMX",
+      "title": "TIME_PERIOD",
+      "type": "LAYOUT_ROW"
+     },
+     {
+      "id": "@SDMX",
+      "title": "REF_AREA",
+      "type": "LAYOUT_COLUMN"
+     },
+     {
+      "id": "@SDMX",
+      "title": "UNIT_MULT=0,OBS_STATUS=A,UNIT_MEASURE=IX,METHODOLOGY=N",
+      "type": "NOT_DISPLAYED"
+     },
+     {
+      "id": "@SDMX",
+      "title": "MEASURE=LI,ADJUSTMENT=AA,FREQ=M,METHODOLOGY=H,LASTNPERIODS=10",
+      "type": "DEFAULT"
+     },
+     {
+      "title": "COMBINED_UNIT_MEASURE:TRANSFORMATION,ADJUSTMENT,UNIT_MULT",
+      "type": "COMBINED_CONCEPTS",
+      "text": "COMBINED_UNIT_MEASURE:Unit of measure",
+      "texts": {
+       "en": "COMBINED_UNIT_MEASURE:Unit of measure"
+      }
+     }
+    ],
+    "structure": "urn:sdmx:org.sdmx.infomodel.datastructure.DataStructure=OECD.SDD.STES:DSD_STES(4.1)"
+   }
+  ]
+ },
+ "meta": {
+  "schema": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/1.0/sdmx-json-structure-schema.json",
+  "contentLanguages": [
+   "en"
+  ],
+  "id": "IDREF18451",
+  "prepared": "2026-12-08T18:32:42Z",
+  "test": false,
+  "sender": {
+   "id": "Unknown"
+  },
+  "receiver": [
+   {
+    "id": "Unknown"
+   }
+  ]
+ }
+}

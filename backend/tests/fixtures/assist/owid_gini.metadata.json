@@ -1,0 +1,25 @@
+{
+ "chart": {
+  "title": "Gini coefficient",
+  "subtitle": "The Gini coefficient measures inequality on a scale from 0 to 1. Higher values indicate higher inequality. Depending on the country and year, the data relates to income (measured after taxes and benefits) or to consumption, per capita.",
+  "note": "",
+  "citation": "World Bank Poverty and Inequality Platform (2026)",
+  "originalChartUrl": "https://ourworldindata.org/grapher/gini-coefficient-wb",
+  "selection": [
+   "Chile",
+   "Brazil",
+   "South Africa",
+   "China",
+   "Nigeria",
+   "United States"
+  ]
+ },
+ "columns": {
+  "Gini coefficient": {
+   "titleShort": "Gini coefficient",
+   "unit": "",
+   "type": "Numeric"
+  }
+ },
+ "dateDownloaded": "2026-12-08"
+}

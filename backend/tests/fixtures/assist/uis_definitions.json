@@ -1,0 +1,120 @@
+[
+ {
+  "indicatorCode": "CR.1",
+  "name": "Completion rate, primary education, both sexes (%)",
+  "theme": "EDUCATION",
+  "lastDataUpdate": "12/11/2026",
+  "lastDataUpdateDescription": "November 2026 Data Release",
+  "dataAvailability": {
+   "totalRecordCount": 2958,
+   "timeLine": {
+    "min": 1990,
+    "max": 2026
+   },
+   "geoUnits": {
+    "types": [
+     "NATIONAL",
+     "REGIONAL"
+    ]
+   }
+  }
+ },
+ {
+  "indicatorCode": "CR.2",
+  "name": "Completion rate, lower secondary education, both sexes (%)",
+  "theme": "EDUCATION",
+  "lastDataUpdate": "12/11/2026",
+  "lastDataUpdateDescription": "November 2026 Data Release",
+  "dataAvailability": {
+   "totalRecordCount": 3173,
+   "timeLine": {
+    "min": 1990,
+    "max": 2026
+   },
+   "geoUnits": {
+    "types": [
+     "REGIONAL",
+     "NATIONAL"
+    ]
+   }
+  }
+ },
+ {
+  "indicatorCode": "CR.3",
+  "name": "Completion rate, upper secondary education, both sexes (%)",
+  "theme": "EDUCATION",
+  "lastDataUpdate": "12/11/2026",
+  "lastDataUpdateDescription": "November 2026 Data Release",
+  "dataAvailability": {
+   "totalRecordCount": 3281,
+   "timeLine": {
+    "min": 1990,
+    "max": 2026
+   },
+   "geoUnits": {
+    "types": [
+     "REGIONAL",
+     "NATIONAL"
+    ]
+   }
+  }
+ },
+ {
+  "indicatorCode": "LR.AG15T99",
+  "name": "Adult literacy rate, population 15+ years, both sexes (%)",
+  "theme": "EDUCATION",
+  "lastDataUpdate": "12/11/2026",
+  "lastDataUpdateDescription": "November 2026 Data Release",
+  "dataAvailability": {
+   "totalRecordCount": 10189,
+   "timeLine": {
+    "min": 1970,
+    "max": 2025
+   },
+   "geoUnits": {
+    "types": [
+     "REGIONAL",
+     "NATIONAL"
+    ]
+   }
+  }
+ },
+ {
+  "indicatorCode": "10",
+  "name": "Official entrance age to early childhood educational development (years)",
+  "theme": "EDUCATION",
+  "lastDataUpdate": "12/11/2026",
+  "lastDataUpdateDescription": "November 2026 Data Release",
+  "dataAvailability": {
+   "totalRecordCount": 5181,
+   "timeLine": {
+    "min": 1970,
+    "max": 2026
+   },
+   "geoUnits": {
+    "types": [
+     "NATIONAL"
+    ]
+   }
+  }
+ },
+ {
+  "indicatorCode": "10403",
+  "name": "Start month of the academic school year (tertiary education)",
+  "theme": "EDUCATION",
+  "lastDataUpdate": "12/11/2026",
+  "lastDataUpdateDescription": "November 2026 Data Release",
+  "dataAvailability": {
+   "totalRecordCount": 5482,
+   "timeLine": {
+    "min": 1991,
+    "max": 2026
+   },
+   "geoUnits": {
+    "types": [
+     "NATIONAL"
+    ]
+   }
+  }
+ }
+]

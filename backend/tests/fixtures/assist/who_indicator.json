@@ -1,0 +1,10 @@
+{
+ "@odata.context": "https://ghoapi.azureedge.net/api/$metadata#Indicator",
+ "value": [
+  {
+   "IndicatorCode": "WHOSIS_000001",
+   "IndicatorName": "Life expectancy at birth (years)",
+   "Language": "EN"
+  }
+ ]
+}

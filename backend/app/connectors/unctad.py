@@ -39,6 +39,16 @@ Verified 2026-12-02 (live requests):
   every later one as "rate limited (skipped)" (an incomplete run), as for OECD. Each bulk
   file is capped at MAX_DOWNLOAD (500 MB); a bigger one fails its report.
 
+Catalogue search and check (Claude assistant; connectors/search.py), verified live
+2026-12-08:
+- search: ``GET /api/datacenter`` (what the data centre's menu reads; about 600 KB) is a
+  folder tree ``[{id, title, reports: [{name, title, category, keywords, notes, ...}],
+  subFolders: [...]}]`` holding 99 reports; ``name`` is the report id (``US.GDPTotal``).
+  Filtered locally: every query word in the title, keywords, category or name.
+- check: the report file list ``/api/reportMetadata/{report}/bulkDownloadFiles`` (``[]`` for
+  an unknown report), then ``titleAndPublicationDate`` for its title. The file name ("From
+  1970 to 2025") gives the latest period; nothing is downloaded (``fetched`` False).
+
 Series id (user-editable) = UNCTADstat report name, e.g. ``US.GDPTotal``.
 Rows: dataset = report, indicator = ``<report>|<measure column>``, dims = the other code
 columns (``Flow``, ``Category``, ...), period = the first column's code.
@@ -60,6 +70,7 @@ from urllib.parse import quote
 import httpx
 
 from app.connectors import curated
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, ParseResult
 from app.connectors.m49 import M49_TO_ISO3
 from app.connectors.sevenzip import SIGNATURE, extract_single
@@ -233,6 +244,42 @@ class Unctad:
     DEFAULT_SERIES = DEFAULT_SERIES
     delay = 1.0  # seconds between reports
     default_cron = "29 4 * * 2"  # weekly: reports are republished at most every few weeks
+
+    # --- catalogue search and check (assistant) ---------------------------------------------
+
+    def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
+        ws = lookup.words(query)
+        out: list[dict] = []
+        seen: set[str] = set()
+        stack = list(lookup.get_json(client, f"{API}/api/datacenter") or [])
+        while stack and len(out) < lookup.MAX_RESULTS:
+            folder = stack.pop(0)
+            if not isinstance(folder, dict):
+                continue
+            for r in folder.get("reports") or []:
+                name = r.get("name") if isinstance(r, dict) else None
+                if not name or name in seen or not _REPORT.fullmatch(str(name)):
+                    continue
+                if lookup.matches(ws, r.get("title"), r.get("keywords"), r.get("category"),
+                                  name):
+                    seen.add(name)
+                    out.append(lookup.entry(name, r.get("title")))
+            stack.extend(folder.get("subFolders") or [])
+        return out[:lookup.MAX_RESULTS]
+
+    def check(self, client: httpx.Client, series_id: str, key=None) -> dict:
+        if not _REPORT.fullmatch(series_id):
+            return lookup.not_found("malformed id")
+        base = f"{API}/api/reportMetadata/{quote(series_id, safe='')}"
+        files = lookup.get_json(client, f"{base}/bulkDownloadFiles")
+        if not isinstance(files, list) or not files:
+            return lookup.not_found("unknown id")
+        resp = lookup.get(client, f"{base}/titleAndPublicationDate")
+        resp.raise_for_status()
+        title = resp.json().get("title") if resp.status_code == 200 else None
+        years = [m for f in files if isinstance(f, dict)
+                 for m in re.findall(r"\bto (\d{4})\b", str(f.get("fileName") or ""))]
+        return lookup.checked(title, max(years) if years else None, None, fetched=False)
 
     def download(self, client: httpx.Client, dest: Path, series: list[str]) -> None:
         failed: dict[str, str] = {}
