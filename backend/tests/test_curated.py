@@ -595,3 +595,119 @@ def test_from_raw_stale_file_missing_current_series_is_incomplete(cur, db_sessio
     assert run.removed == 0 and _changes(db_session, src.id) == 0
     assert run.error.startswith("incomplete: 1 of 3 series failed: C (no rows)")
     assert set(_points(db_session, src.id)) == {"A", "B", "C"}
+
+
+# --- review wave M4: removals scoped per failed series ---------------------------------------
+
+B_COUNTRIES = ("AT", "BE", "CZ", "DE", "EE", "FI")
+
+
+class MultiFake(CuratedFake):
+    """Several countries per series: rows[s] = {country: value}."""
+
+    def __init__(self):
+        super().__init__()
+        # B is big enough that one removal stays under the 20 % removal guard
+        self.rows = {"A": {"AT": 1.0, "BE": 2.0}, "B": {c: 3.0 for c in B_COUNTRIES}}
+
+    def download(self, client, dest, series):
+        self.requested.append(list(series))
+        data = {s: self.rows.get(s, {"AT": 1.0}) for s in series if s not in self.missing}
+        failed = {s: "unknown id" for s in series if s in self.missing}
+        dest.write_text(json.dumps({"series": list(series), "data": data, "failed": failed}))
+
+    def parse(self, raw):
+        doc = json.loads(raw.read_text())
+        rows = [RawRow(dataset=s, indicator=f"{s}.v", country=c, period="2025", value=v)
+                for s, by in doc["data"].items() for c, v in by.items()]
+        result = ParseResult(rows=rows, complete=True,
+                             indicators=[IndicatorMeta(code=f"{s}.v", name=s) for s in doc["series"]])
+        return curated.apply_series_failures(result, doc["failed"], doc["series"])
+
+
+@pytest.fixture
+def multi(db_session, session_factory, monkeypatch):
+    src = Source(slug="cur", name="Curated", area="economic", access="api")
+    db_session.add(src)
+    db_session.flush()
+    conn = MultiFake()
+    monkeypatch.setitem(registry.CONNECTORS, "cur", conn)
+    return src, conn, session_factory
+
+
+def _keys(db_session, sid):
+    return set(db_session.execute(select(DataPoint.dataset, DataPoint.country)
+                                  .where(DataPoint.source_id == sid)).all())
+
+
+def test_typo_series_keeps_its_rows_while_another_series_removal_applies(multi, db_session, client):
+    src, conn, sf = multi
+    conn.rows["C"] = {"AT": 5.0}
+    client.patch("/api/sources/cur", json={"series": ["A", "B", "C"]})
+    assert pipeline.run_source(sf, "cur").status == "baseline"
+    # C is now a typo'd/failing id; A lost BE (a real removal); B unchanged
+    conn.missing = {"C"}
+    conn.rows["A"] = {"AT": 1.0}
+    run = pipeline.run_source(sf, "cur")
+    assert run.status == "ok" and (run.added, run.altered, run.removed) == (0, 0, 1)
+    assert run.error.startswith("incomplete: 1 of 3 series failed: C (unknown id)")
+    assert _keys(db_session, src.id) == {("A", "AT"), ("C", "AT"), *(("B", c) for c in B_COUNTRIES)}
+    removed = db_session.execute(select(Change.dataset, Change.country)
+                                 .where(Change.source_id == src.id)).all()
+    assert removed == [("A", "BE")]
+
+
+def test_backstop_no_rows_series_also_scoped(multi, db_session):
+    src, conn, sf = multi
+    conn.rows = {"A": {"AT": 1.0, "BE": 2.0, "CZ": 1.0, "DE": 1.0, "EE": 1.0, "FI": 1.0,
+                       "FR": 1.0}, "B": {c: 3.0 for c in B_COUNTRIES}}
+    pipeline.run_source(sf, "cur")
+    conn.rows = {"A": {c: 1.0 for c in ("AT", "CZ", "DE", "EE", "FI", "FR")}, "B": {}}
+    run = pipeline.run_source(sf, "cur")  # B silently empty; A lost BE
+    assert run.status == "ok" and run.removed == 1 and "B (no rows)" in run.error
+    assert ("A", "BE") not in _keys(db_session, src.id)
+    assert {("B", c) for c in B_COUNTRIES} <= _keys(db_session, src.id)
+
+
+def test_backstop_and_connector_failures_merge_into_one_warning(multi, db_session, client):
+    src, conn, sf = multi
+    conn.rows["C"] = {"AT": 5.0}
+    client.patch("/api/sources/cur", json={"series": ["A", "B", "C"]})
+    pipeline.run_source(sf, "cur")
+    conn.missing = {"C"}
+    conn.rows["B"] = {}
+    run = pipeline.run_source(sf, "cur")
+    assert run.error.startswith("incomplete: 2 of 3 series failed: ")
+    assert run.error.count("incomplete:") == 1
+    assert "C (unknown id)" in run.error and "B (no rows)" in run.error
+
+
+def test_every_series_failing_still_fails_the_run(multi, db_session):
+    src, conn, sf = multi
+    pipeline.run_source(sf, "cur")
+    conn.missing = {"A"}
+    conn.rows["B"] = {}  # A fails in the connector, B in the backstop
+    run = pipeline.run_source(sf, "cur")
+    assert run.status == "failed" and "all 2 series failed" in run.error
+    assert len(_keys(db_session, src.id)) == 2 + len(B_COUNTRIES)
+
+
+def test_scoped_removals_still_meet_the_removal_guard(multi, db_session, client):
+    src, conn, sf = multi
+    conn.rows = {"A": {c: 1.0 for c in "ABCDEFGHIJ"}, "B": {"AT": 1.0}, "C": {"AT": 1.0}}
+    client.patch("/api/sources/cur", json={"series": ["A", "B", "C"]})
+    pipeline.run_source(sf, "cur")
+    conn.missing = {"C"}
+    conn.rows["A"] = {"A": 1.0}  # 9 of A's 10 rows gone: over the safety limit
+    run = pipeline.run_source(sf, "cur")
+    assert run.status == "suspect_pending"
+    assert len(_keys(db_session, src.id)) == 12
+    approved = pipeline.approve_run(sf, run.id)
+    assert approved.removed == 9
+    assert ("C", "AT") in _keys(db_session, src.id)
+
+
+def test_connector_already_incomplete_is_not_scoped():
+    r = ParseResult(rows=[], complete=False, indicators=[])
+    curated.apply_series_failures(r, {"B": "HTTP 404"}, ["A", "B"])
+    assert r.complete is False and r.failed_series is None

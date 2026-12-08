@@ -166,3 +166,33 @@ def test_baseline_into_empty_data_points_is_fast(db_session, source, run):
     # a second apply of the same staging inserts nothing new (ON CONFLICT DO NOTHING)
     apply_diff(db_session, source.id, run.id, complete=True, record_changes=False)
     assert db_session.scalar(select(func.count()).select_from(DataPoint)) == n
+
+
+# --- failed datasets: removals scoped per series (Plan 3b review M4) ------------------------
+
+def _ds(dataset, country, value):
+    return to_canonical(RawRow(dataset, "i", country, "2024", value))
+
+
+def test_failed_datasets_are_neither_removed_nor_counted(db_session, source, run):
+    from app.core.diff import record_pending
+    from app.models import PendingChange
+    seed(db_session, source, [_ds("A", "FRA", 1), _ds("A", "DEU", 2), _ds("B", "FRA", 3)])
+    stage_rows(db_session, [_ds("A", "FRA", 1)])  # A lost DEU; B failed (no rows)
+    assert compute_diff(db_session, source.id, True, failed_datasets=["B"]) == DiffResult(
+        existing=2, total=1, added=0, altered=0, removed=1)
+    record_pending(db_session, source.id, run.id, True, failed_datasets=["B"])
+    pend = db_session.scalars(select(PendingChange)).all()
+    assert [(p.dataset, p.country, p.change_type) for p in pend] == [("A", "DEU", "removed")]
+    apply_diff(db_session, source.id, run.id, True, record_changes=True, failed_datasets=["B"])
+    changes = db_session.scalars(select(Change)).all()
+    assert [(c.dataset, c.country, c.change_type) for c in changes] == [("A", "DEU", "removed")]
+    left = {(d.dataset, d.country) for d in db_session.scalars(select(DataPoint))}
+    assert left == {("A", "FRA"), ("B", "FRA")}
+
+
+def test_no_failed_datasets_is_unchanged(db_session, source, run):
+    seed(db_session, source, [_ds("A", "FRA", 1), _ds("B", "FRA", 3)])
+    stage_rows(db_session, [_ds("A", "FRA", 1)])
+    assert compute_diff(db_session, source.id, True, failed_datasets=[]).removed == 1
+    assert compute_diff(db_session, source.id, True).removed == 1

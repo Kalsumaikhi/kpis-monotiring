@@ -227,7 +227,9 @@ def piped(db_session, session_factory, monkeypatch):
 
 
 @respx.mock
-def test_pipeline_incomplete_run_removes_nothing(piped, db_session):
+def test_pipeline_failed_series_kept_other_removals_held(piped, db_session):
+    """Removals are scoped per failed series (review M4): the failed series' rows are left
+    alone; the other series' big shrink is held for review by the removal guard."""
     from sqlalchemy import func, select
 
     from app.core import pipeline
@@ -247,5 +249,9 @@ def test_pipeline_incomplete_run_removes_nothing(piped, db_session):
     run = pipeline.run_source(sf, "oecd")
     assert run.status != "failed", run.error
     assert "incomplete: 1 of 2 series failed" in (run.error or "")
-    assert run.removed == 0
+    assert run.status == "suspect_pending" and run.removed > 0
+    from app.models import PendingChange
+    held = set(db_session.scalars(select(PendingChange.dataset).where(
+        PendingChange.run_id == run.id, PendingChange.change_type == "removed")))
+    assert held and QNA not in held
     assert db_session.scalar(count) == 15

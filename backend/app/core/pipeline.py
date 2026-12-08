@@ -676,7 +676,9 @@ def run_source(
             parsed = connector.parse(dest)
             stage_rows(session, _canonical_rows(parsed.rows))
             excl, mark_seen = _series_baseline(session, connector, source.id, parsed)
-            diff = compute_diff(session, source.id, parsed.complete, excl)
+            # Series that failed on their own: their rows are left alone, the rest diffs fully.
+            complete, failed = curated.diff_scope(parsed)
+            diff = compute_diff(session, source.id, complete, excl, failed)
             has_history = session.scalar(
                 select(
                     select(DataPoint.id).where(DataPoint.source_id == source.id).exists()
@@ -714,7 +716,8 @@ def run_source(
                         session.get(Source, source.id).needs_baseline = False
                     diff = replace(diff, removed=0)  # nothing was removed; the warning has N
                 else:
-                    apply_diff(session, source.id, run_id, parsed.complete, record_changes=False)
+                    apply_diff(session, source.id, run_id, complete, record_changes=False,
+                               failed_datasets=failed)
                     if key_baseline:
                         # Cleared by any non-failed key baseline, even an incomplete one (it
                         # deleted nothing): a flag that waits for a complete run could keep
@@ -726,15 +729,15 @@ def run_source(
             ):
                 status = "suspect_pending"
                 _supersede_held(session, source.id, except_id=run_id)
-                record_pending(session, source.id, run_id, parsed.complete, excl)
+                record_pending(session, source.id, run_id, complete, excl, failed)
             elif diff.added + diff.altered + diff.removed == 0:
                 status = "no_change"
                 if excl:  # silent baseline rows still need storing
-                    apply_diff(session, source.id, run_id, parsed.complete, record_changes=False,
-                               exclude_indicators=excl)
+                    apply_diff(session, source.id, run_id, complete, record_changes=False,
+                               exclude_indicators=excl, failed_datasets=failed)
             else:
-                apply_diff(session, source.id, run_id, parsed.complete, record_changes=True,
-                           exclude_indicators=excl)
+                apply_diff(session, source.id, run_id, complete, record_changes=True,
+                           exclude_indicators=excl, failed_datasets=failed)
                 status = "ok"
             if mark_seen is not None and status != "suspect_pending":
                 mark_seen()
@@ -781,9 +784,10 @@ def approve_run(session_factory: SessionFactory, run_id: int, notifier: Notifier
             parsed = connector.parse(Path(run.raw_path))
             stage_rows(session, _canonical_rows(parsed.rows))
             excl, mark_seen = _series_baseline(session, connector, source.id, parsed)
-            diff = compute_diff(session, source.id, parsed.complete, excl)
-            apply_diff(session, source.id, run.id, parsed.complete, record_changes=True,
-                       exclude_indicators=excl)
+            complete, failed = curated.diff_scope(parsed)
+            diff = compute_diff(session, source.id, complete, excl, failed)
+            apply_diff(session, source.id, run.id, complete, record_changes=True,
+                       exclude_indicators=excl, failed_datasets=failed)
             if mark_seen is not None:
                 mark_seen()
             run.trigger = "approve"

@@ -94,14 +94,18 @@ def stage_rows(session: Session, rows: Iterable[CanonicalRow]) -> int:
 
 
 def compute_diff(session: Session, source_id: int, complete: bool,
-                 exclude_indicators: Sequence[str] = ()) -> DiffResult:
-    """Counts staging vs data_points; rows of `exclude_indicators` are not counted."""
+                 exclude_indicators: Sequence[str] = (),
+                 failed_datasets: Sequence[str] = ()) -> DiffResult:
+    """Counts staging vs data_points; rows of `exclude_indicators` are not counted. Stored rows
+    of `failed_datasets` (series that failed this run) are neither counted as existing nor
+    as removed."""
     row = session.execute(
         text(
             """
             SELECT
               (SELECT count(*) FROM data_points WHERE source_id = :sid
-                  AND NOT (indicator = ANY(CAST(:excl AS text[])))) AS existing,
+                  AND NOT (indicator = ANY(CAST(:excl AS text[])))
+                  AND dataset <> ALL(CAST(:failed AS text[]))) AS existing,
               (SELECT count(*) FROM staging) AS total,
               (SELECT count(*) FROM staging s WHERE NOT EXISTS (
                   SELECT 1 FROM data_points d
@@ -114,18 +118,23 @@ def compute_diff(session: Session, source_id: int, complete: bool,
               (SELECT CASE WHEN :complete THEN count(*) ELSE 0 END
                   FROM data_points d WHERE d.source_id = :sid AND NOT EXISTS (
                   SELECT 1 FROM staging s WHERE s.key_hash = d.key_hash)
-                  AND NOT (d.indicator = ANY(CAST(:excl AS text[])))) AS removed
+                  AND NOT (d.indicator = ANY(CAST(:excl AS text[])))
+                  AND d.dataset <> ALL(CAST(:failed AS text[]))) AS removed
             """
         ),
-        {"sid": source_id, "complete": complete, "excl": list(exclude_indicators)},
+        {"sid": source_id, "complete": complete, "excl": list(exclude_indicators),
+         "failed": list(failed_datasets)},
     ).one()
     return DiffResult(*row)
 
 
 def _insert_changes(table: str, session: Session, source_id: int, run_id: int, complete: bool,
-                    exclude_indicators: Sequence[str] = ()) -> None:
-    """Insert the would-be changes (staging vs data_points) into `table`; never touches data_points."""
-    removed_clause = "OR s.key_hash IS NULL" if complete else ""
+                    exclude_indicators: Sequence[str] = (),
+                    failed_datasets: Sequence[str] = ()) -> None:
+    """Insert the would-be changes (staging vs data_points) into `table`; never touches data_points.
+    Rows of `failed_datasets` missing from staging are not removals."""
+    removed_clause = ("OR (s.key_hash IS NULL AND d.dataset <> ALL(CAST(:failed AS text[])))"
+                      if complete else "")
     session.execute(
         text(
             f"""
@@ -145,7 +154,8 @@ def _insert_changes(table: str, session: Session, source_id: int, run_id: int, c
               AND NOT (COALESCE(s.indicator, d.indicator) = ANY(CAST(:excl AS text[])))
             """
         ),
-        {"sid": source_id, "rid": run_id, "excl": list(exclude_indicators)},
+        {"sid": source_id, "rid": run_id, "excl": list(exclude_indicators),
+         "failed": list(failed_datasets)},
     )
 
 
@@ -164,21 +174,24 @@ INSERT_NEW_SQL = """
 
 
 def record_pending(session: Session, source_id: int, run_id: int, complete: bool,
-                   exclude_indicators: Sequence[str] = ()) -> None:
+                   exclude_indicators: Sequence[str] = (),
+                   failed_datasets: Sequence[str] = ()) -> None:
     """Store a held run's would-be changes in pending_changes (data_points untouched)."""
-    _insert_changes("pending_changes", session, source_id, run_id, complete, exclude_indicators)
+    _insert_changes("pending_changes", session, source_id, run_id, complete, exclude_indicators,
+                    failed_datasets)
 
 
 def apply_diff(
     session: Session, source_id: int, run_id: int, complete: bool, record_changes: bool,
-    exclude_indicators: Sequence[str] = (),
+    exclude_indicators: Sequence[str] = (), failed_datasets: Sequence[str] = (),
 ) -> None:
     """Apply staging to data_points. Rows of `exclude_indicators` are still upserted but
-    never produce changes rows."""
-    params = {"sid": source_id, "rid": run_id}
+    never produce changes rows. Stored rows of `failed_datasets` are never deleted."""
+    params = {"sid": source_id, "rid": run_id, "failed": list(failed_datasets)}
     # Order matters: changes read old values, so they go in before data_points is touched.
     if record_changes:
-        _insert_changes("changes", session, source_id, run_id, complete, exclude_indicators)
+        _insert_changes("changes", session, source_id, run_id, complete, exclude_indicators,
+                        failed_datasets)
     session.execute(
         text(
             """
@@ -200,6 +213,7 @@ def apply_diff(
                 """
                 DELETE FROM data_points d WHERE d.source_id = :sid AND NOT EXISTS (
                     SELECT 1 FROM staging s WHERE s.key_hash = d.key_hash)
+                  AND d.dataset <> ALL(CAST(:failed AS text[]))
                 """
             ),
             params,

@@ -30,6 +30,12 @@ class ParseResult:
     baseline_indicators: list[str] = field(default_factory=list)
     # Curated connectors (connectors/curated.py): the series the raw file was fetched for.
     series: list[str] | None = None
+    # Curated connectors: {series id: reason} for the series that failed on their own in an
+    # otherwise complete parse (set by curated.apply_series_failures; None otherwise). The
+    # pipeline then diffs every other series fully and leaves the rows of these alone.
+    failed_series: dict[str, str] | None = None
+    # The "incomplete: ..." warning apply_series_failures put first (replaced on a merge).
+    series_warning: str | None = None
 
 
 class KeyFailure(Exception):

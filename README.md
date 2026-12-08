@@ -21,6 +21,8 @@ Tracks public statistical datasets, detects **added, altered and removed** value
 | `who-gho` | WHO Global Health Observatory | a curated, editable list of 32 indicator codes (life expectancy, UHC index, mortality, immunisation, risk factors, health spending); per country and WHO aggregate, split by sex, age and similar where WHO does; about 390k rows, about 150 MB fetched per check in about 5 to 8 minutes (the gzipped raw file is about 7 MB) |
 | `uis` | UNESCO Institute for Statistics (UIS) | a curated, editable list of 31 indicators (education completion, enrolment, literacy, learning, teachers, spending; cultural employment and heritage spending; R&D); country level, about 96k rows, about 6 MB fetched per check |
 
+**Curated sources** (fred, owid, oecd, unctad, who-gho, uis): when one tracked series fails on its own (an unknown id, an HTTP error, an empty answer), the check is marked incomplete and that series keeps its stored values; every other series is still compared in full, so a real removal elsewhere is still reported (or held for review when it is large). If every series fails, the check fails.
+
 ## Architecture
 
 - **db**: PostgreSQL 16 (values, runs, change log).

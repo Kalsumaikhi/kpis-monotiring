@@ -22,8 +22,10 @@ the user can edit in Settings. The contract for such a connector:
   the reason "no rows", so a silently empty answer never reads as removals.
 - A series that fails on its own (HTTP 404, an unknown id, an empty or malformed answer)
   is recorded in the raw file and passed to ``apply_series_failures`` at the end of parse:
-  the run is incomplete (no removals), not failed. When every series failed it raises, so the
-  run fails. A 401/403 on a keyed request fails the whole run as "key rejected" in the
+  the run is incomplete, not failed: that series' stored rows are left alone (never
+  removed), while every other series diffs fully, removals included, under the usual removal
+  guard (``failed_series`` / ``diff_scope``). When every series failed it raises, so the run
+  fails. A 401/403 on a keyed request fails the whole run as "key rejected" in the
   pipeline whatever the connector does; don't treat it as a per-series failure.
 - Keyed portals also declare ``credential_hosts`` (base.py) and ``requires_key = True``:
   without a key the run fails before any request with ``pipeline.NEEDS_KEY``.
@@ -104,24 +106,44 @@ def apply_series_failures(result: ParseResult, failed: Mapping[str, str],
     ``"unknown id"`` (never exception text or a URL; URLs are redacted and reasons cut as a
     backstop). ``requested`` is the series list the raw file was fetched for.
 
-    No failures: the result is returned unchanged. Some: ``complete`` becomes False (the run
-    is incomplete, so nothing is removed) and one warning
-    ``"incomplete: N of M series failed: ID (reason), ..."`` goes first. All of them:
-    raises ``AllSeriesFailed``, which fails the run.
+    No failures: the result is returned unchanged. Some: ``complete`` becomes False and one
+    warning ``"incomplete: N of M series failed: ID (reason), ..."`` goes first. If the parse
+    was otherwise complete, ``failed_series`` records them: the pipeline then removes nothing
+    of those series but diffs the others fully (removals scoped per series). On a parse that
+    was already incomplete, nothing is removed at all. All of them failed: raises
+    ``AllSeriesFailed``, which fails the run. A second call (the pipeline's backstop) merges
+    its failures into the first one's, with one warning.
     """
     if result.series is None:
         result.series = list(requested)
     if not failed:
         return result
-    shown = ", ".join(f"{s} ({_safe_reason(r)})" for s, r in list(failed.items())[:_SHOWN])
-    if len(failed) > _SHOWN:
+    scoped = result.complete or result.failed_series is not None
+    merged = {**(result.failed_series or {}), **failed}
+    shown = ", ".join(f"{s} ({_safe_reason(r)})" for s, r in list(merged.items())[:_SHOWN])
+    if len(merged) > _SHOWN:
         shown += ", …"
-    total = len(set(requested) | set(failed))
-    if set(failed) >= set(requested):
+    total = len(set(requested) | set(merged))
+    if set(merged) >= set(requested):
         raise AllSeriesFailed(f"all {total} series failed: {shown}")
     result.complete = False
-    result.warnings.insert(0, f"incomplete: {len(failed)} of {total} series failed: {shown}")
+    if scoped:
+        result.failed_series = merged
+    warning = f"incomplete: {len(merged)} of {total} series failed: {shown}"
+    if result.series_warning in result.warnings:
+        result.warnings[result.warnings.index(result.series_warning)] = warning
+    else:
+        result.warnings.insert(0, warning)
+    result.series_warning = warning
     return result
+
+
+def diff_scope(result: ParseResult) -> tuple[bool, list[str]]:
+    """(complete, failed datasets) to diff a parse with: a parse whose only gap is series that
+    failed on their own diffs as complete, with those series' rows left alone."""
+    if result.failed_series is not None:
+        return True, sorted(result.failed_series)
+    return result.complete, []
 
 
 # --- pipeline and API helpers (the source lock is held by the caller) -------------------------
@@ -139,18 +161,21 @@ def seen_series(session: Session, source) -> list[str]:
 
 def check_staged_series(session: Session, result: ParseResult, current: Sequence[str]) -> None:
     """Backstop after staging: drop rows of series not in ``current`` (the source's list now),
-    then, if the parse is complete, mark each series of ``current`` that has no rows as failed
-    ("no rows") through ``apply_series_failures`` (raises when none has rows)."""
+    then, if the parse is complete apart from series that failed on their own, mark each
+    other series of ``current`` that has no rows as failed ("no rows") through
+    ``apply_series_failures`` (merged into the same warning; raises when none has rows)."""
     session.execute(text("DELETE FROM staging WHERE NOT (dataset = ANY(CAST(:cur AS text[])))"),
                     {"cur": list(current)})
-    if not result.complete:
-        return  # the connector already said which series failed
+    if not result.complete and result.failed_series is None:
+        return  # an incomplete parse: nothing is removed anyway
     # Every series of the current list, not only those the raw file asked for: a stale
     # --from-raw re-parse of a file fetched before a series was added must not read that
     # series' stored rows as removed.
     requested = list(current)
     have = set(session.scalars(text("SELECT DISTINCT dataset FROM staging")))
-    apply_series_failures(result, {s: "no rows" for s in requested if s not in have}, requested)
+    known = result.failed_series or {}
+    apply_series_failures(result, {s: "no rows" for s in requested
+                                   if s not in have and s not in known}, requested)
 
 
 def staged_baseline(session: Session, seen: Sequence[str]) -> tuple[list[str], list[str]]:
