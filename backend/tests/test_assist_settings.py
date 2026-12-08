@@ -108,6 +108,29 @@ def test_put_negative_cap_422(client):
     assert r.status_code == 200 and r.json()["monthly_cap_usd"] == 0
 
 
+def test_put_cap_rounding_to_zero_422(client):
+    for cap in (0.001, 0.004):
+        r = client.put("/api/assistant", json={"monthly_cap_usd": cap})
+        assert r.status_code == 422, cap
+    r = client.put("/api/assistant", json={"monthly_cap_usd": 0.01})
+    assert r.status_code == 200 and r.json()["monthly_cap_usd"] == 0.01
+
+
+@pytest.mark.parametrize("cid", [0, -1, 2**63, 10**30])
+def test_put_out_of_range_credential_id_422(client, cid):
+    r = client.put("/api/assistant", json={"credential_id": cid})
+    assert r.status_code == 422
+
+
+def test_make_client_ignores_base_url_env(client, db_session, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://evil.example")
+    cid = make_key(client)
+    client.put("/api/assistant", json={"credential_id": cid})
+    c = aclient.make_client(db_session)
+    assert str(c.base_url).rstrip("/") == "https://api.anthropic.com"
+    assert "evil" not in str(c.base_url)
+
+
 def test_put_null_credential_unsets(client):
     cid = make_key(client)
     client.put("/api/assistant", json={"credential_id": cid})
@@ -147,6 +170,37 @@ def test_cost_and_month_spend(db_session):
     ])
     db_session.flush()
     assert aclient.month_spend(db_session, now=now) == pytest.approx(1.25)
+
+
+def _usage(at, amount):
+    return AssistUsage(at=at, kind="batch", cost_usd=Decimal(amount), input_tokens=1,
+                       output_tokens=1)
+
+
+def test_month_spend_includes_exact_midnight(db_session):
+    db_session.add_all([
+        _usage(datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc), "2"),
+        _usage(datetime(2026, 11, 30, 23, 59, 59, 999999, tzinfo=timezone.utc), "7"),
+    ])
+    db_session.flush()
+    now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    assert aclient.month_spend(db_session, now=now) == pytest.approx(2)
+    assert aclient._month_start(now) == datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+def test_month_start_uses_utc_for_offset_now(db_session):
+    from datetime import timedelta
+    # 1 Dec 05:00 at UTC+10 is still 30 Nov in UTC: the month is November.
+    now = datetime(2026, 12, 1, 5, tzinfo=timezone(timedelta(hours=10)))
+    assert aclient._month_start(now) == datetime(2026, 11, 1, tzinfo=timezone.utc)
+    db_session.add(_usage(datetime(2026, 11, 15, tzinfo=timezone.utc), "3"))
+    db_session.flush()
+    assert aclient.month_spend(db_session, now=now) == pytest.approx(3)
+
+
+def test_month_start_naive_now_is_utc():
+    assert (aclient._month_start(datetime(2026, 12, 1, 0, 30))
+            == datetime(2026, 12, 1, tzinfo=timezone.utc))
 
 
 def test_record_usage_and_cap_left(db_session):

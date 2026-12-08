@@ -103,7 +103,9 @@ def cost(model: str, input_tokens: int, output_tokens: int, searches: int = 0) -
 
 
 def _month_start(now: datetime | None) -> datetime:
-    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    """The first of `now`'s UTC month, 00:00 UTC. A naive `now` is taken as UTC."""
+    now = now or datetime.now(timezone.utc)
+    now = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
