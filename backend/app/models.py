@@ -292,3 +292,80 @@ Index(
     "uq_login_attempts_active", LoginAttempt.credential_id, unique=True,
     postgresql_where=LoginAttempt.status.in_(ACTIVE_ATTEMPT_STATUSES),
 )
+
+
+# Claude assistant (migration 0013). Statuses are plain text, like run statuses.
+ASSIST_BATCH_STATUSES = ("draft", "queued", "running", "done", "stopped", "failed")
+ASSIST_ACTIVE_BATCH_STATUSES = ("queued", "running")
+ASSIST_ROW_STATUSES = (
+    "queued", "checking", "ready", "attention", "not_found", "covered", "error", "skipped_budget",
+)
+
+
+class AssistantSettings(Base):
+    """The Claude assistant's settings: a single row with id = 1 (assist.client.get_settings_row)."""
+    __tablename__ = "assistant_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    credential_id: Mapped[int | None] = mapped_column(
+        ForeignKey("credentials.id", ondelete="SET NULL"))
+    model: Mapped[str] = mapped_column(Text, server_default="claude-opus-5-5")
+    web_search: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    monthly_cap_usd: Mapped[Decimal] = mapped_column(Numeric(12, 2), server_default="20")  # 0 = none
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AssistBatch(Base):
+    __tablename__ = "assist_batches"
+    id: Mapped[int] = _id()
+    created_at: Mapped[datetime] = _now()
+    status: Mapped[str] = mapped_column(Text, server_default="draft")  # ASSIST_BATCH_STATUSES
+    error: Mapped[str | None] = mapped_column(Text)
+    budget_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    estimate_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    search_requests: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AssistRow(Base):
+    __tablename__ = "assist_rows"
+    id: Mapped[int] = _id()
+    batch_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("assist_batches.id", ondelete="CASCADE"))
+    position: Mapped[int] = mapped_column(Integer)
+    kpi_name: Mapped[str] = mapped_column(Text)
+    source_name: Mapped[str] = mapped_column(Text)
+    notes: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text, server_default="queued")  # ASSIST_ROW_STATUSES
+    proposal: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    test: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    advice: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[str | None] = mapped_column(Text)  # 'high' | 'medium' | 'low'
+    error: Mapped[str | None] = mapped_column(Text)
+    added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AssistUsage(Base):
+    """One Anthropic response's spend; the month-to-date ledger shared by batches and advice."""
+    __tablename__ = "assist_usage"
+    id: Mapped[int] = _id()
+    at: Mapped[datetime] = _now()
+    kind: Mapped[str] = mapped_column(Text)  # 'batch' | 'advice'
+    model: Mapped[str | None] = mapped_column(Text)
+    subject: Mapped[str | None] = mapped_column(Text)  # e.g. the source slug of an advice call
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+
+
+# Migration 0013 also adds uq_assist_batches_one_active: a unique index on a constant WHERE
+# status IN ASSIST_ACTIVE_BATCH_STATUSES, so at most one batch is queued or running.
+Index("ix_assist_batches_created_at", AssistBatch.created_at)
+Index("ix_assist_rows_batch_position", AssistRow.batch_id, AssistRow.position)
+Index("ix_assist_usage_at", AssistUsage.at)
