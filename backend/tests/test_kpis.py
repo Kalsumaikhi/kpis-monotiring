@@ -205,8 +205,9 @@ def test_sources_have_attribution_and_incomplete(client, db_session, source):
         "Source: World Bank, World Development Indicators (CC BY 4.0)"
     assert items["worldbank-wdi"]["incomplete"] is False
     assert registry.CONNECTORS["imf-weo"].attribution == "Source: IMF DataMapper"
-    assert registry.CONNECTORS["sipri-milex"].attribution == \
-        "Source: SIPRI Military Expenditure Database"
+    assert registry.CONNECTORS["sipri-milex"].attribution.startswith(
+        "Information from the Stockholm International Peace Research Institute (SIPRI) "
+        "Military Expenditure Database")
 
 
 def test_sources_count_targets_needing_sign_in(client, db_session, source):

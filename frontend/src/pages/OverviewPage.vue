@@ -19,7 +19,7 @@ const fmt = (n: number) => nf.format(n)
 function needsAttention(s: Source): boolean {
   const st = s.last_run?.status
   return st === 'failed' || st === 'suspect_pending' || st === 'approve_queued' ||
-    s.failing_streak > 0 || s.incomplete || s.noisy_targets > 0 || s.logins_needed > 0
+    s.failing_streak > 0 || s.incomplete || s.noisy_targets > 0 || s.logins_needed > 0 || !!s.needs_key
 }
 
 const sorted = computed(() => {
@@ -109,11 +109,12 @@ onMounted(load)
               <h2><RouterLink data-test="source-name" :to="`/explorer/${s.slug}`">{{ s.name }}</RouterLink></h2>
               <span class="muted area">{{ s.area }}</span>
             </div>
-            <StatusBadge v-if="s.last_run" :status="s.last_run.status" />
+            <StatusBadge v-if="s.last_run" :status="s.needs_key ? 'needs_key' : s.last_run.status" />
             <StatusBadge v-else status="never" />
           </header>
 
-          <div v-if="s.incomplete || s.noisy_targets > 0 || s.failing_streak > 0 || s.logins_needed > 0" class="flags">
+          <div v-if="s.incomplete || s.noisy_targets > 0 || s.failing_streak > 0 || s.logins_needed > 0 || s.needs_key" class="flags">
+            <RouterLink v-if="s.needs_key" class="flag warn" to="/settings#logins" data-test="add-key">Add a key in Settings → Keys</RouterLink>
             <span v-if="s.failing_streak > 0" class="flag fail">Failing {{ s.failing_streak }}× in a row</span>
             <span v-if="s.incomplete" class="flag warn">Incomplete fetch</span>
             <RouterLink v-if="s.logins_needed > 0" class="flag warn" to="/settings#logins" data-test="signin-needed">

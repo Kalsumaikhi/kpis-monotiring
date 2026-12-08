@@ -1,0 +1,7 @@
+entity,code,year,headcount_ratio__ppp_version_2021__poverty_line_300__welfare_type_income_or_consumption__table_income_or_consumption_consolidated__survey_comparability_no_spells,population_historical,owid_region
+India,IND,2000,,1057922731,Asia
+India,IND,2022,5.25164008140564,1425423209,Asia
+India,IND,2023,2.572406642138958,1438069597,Asia
+World,OWID_WRL,2000,36.20489239692688,6171702992,
+World,OWID_WRL,2022,10.874415189027786,8021407196,
+World,OWID_WRL,2023,10.474643111228943,8091734933,

@@ -42,10 +42,23 @@ export interface Source {
   credential_id: number | null
   credential_name: string | null
   credential_supported: boolean
+  // Curated portals: the tracked series ids (series/default_series are null otherwise)
+  // The last run failed only because no key is picked (not a fetch failure)
+  needs_key?: boolean
+  // Disabled, and it runs only under the user's own licence or permission (SIPRI, WHR)
+  needs_licence?: boolean
+  supports_series?: boolean
+  series?: string[] | null
+  default_series?: string[] | null
+  // Sources with a dataset version (UCDP GED): the version in use and the default (null otherwise)
+  version?: string | null
+  default_version?: string | null
 }
 // PATCH /api/sources/{slug}
-export interface SourcePatchResult { slug: string; enabled: boolean; cron: string | null; credential_id?: number | null }
-export interface SourcePatch { enabled?: boolean; cron?: string; credential_id?: number | null }
+export interface SourcePatchResult { slug: string; enabled: boolean; cron: string | null; credential_id?: number | null; series?: string[]; version?: string }
+// series: null resets to the connector's defaults
+// version: null resets to the default
+export interface SourcePatch { enabled?: boolean; cron?: string; credential_id?: number | null; series?: string[] | null; version?: string | null }
 // POST /api/sources/{slug}/run (202)
 export interface RunNowResult { run_id: number }
 

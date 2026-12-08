@@ -13,6 +13,9 @@ Verified 2026-11-24 against the live site:
   "internal tools aimed at gaining a business advantage") needs a licence. Attribution is
   required: 'Information from the Stockholm International Peace Research Institute (SIPRI)
   Military Expenditure Database, https://doi.org/10.55163/CQGC9685'.
+- Fair use: every run copies the whole data set, well over the 10 per cent fair-use allowance,
+  so running this source needs the user's own SIPRI licence or SIPRI's permission (the user
+  provides licences, decision of 2026-11-26; see README "Data and licensing").
 - Workbook sheets: "Front page" (a drawing only, no cells), "Regional totals", two "Local currency
   ..." sheets, "Constant (2024) US$", "Current US$", "Share of GDP", "Per capita",
   "Share of Govt. spending", "Footnotes". Imported: the five data sheets; regional totals and local
@@ -84,7 +87,11 @@ def _year(v) -> int | None:
 
 class SipriMilex:
     slug = "sipri-milex"
-    attribution = "Source: SIPRI Military Expenditure Database"
+    attribution = ("Information from the Stockholm International Peace Research Institute "
+                   "(SIPRI) Military Expenditure Database, https://doi.org/10.55163/CQGC9685")
+    # A full ingest exceeds SIPRI's fair-use allowance: runs only once the user, who holds
+    # the licence or permission, enables it (sync_sources creates it disabled).
+    requires_licence = True
     name = "SIPRI Military Expenditure Database"
     area = "military"
     access = "url"

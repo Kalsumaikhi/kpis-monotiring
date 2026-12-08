@@ -1,0 +1,18 @@
+{
+ "slug": "share-of-population-in-extreme-poverty",
+ "title": "Share of population living in extreme poverty",
+ "dimensions": [
+  {
+   "property": "y",
+   "variableId": 1317781
+  },
+  {
+   "property": "x",
+   "variableId": 953903
+  },
+  {
+   "property": "color",
+   "variableId": 900801
+  }
+ ]
+}

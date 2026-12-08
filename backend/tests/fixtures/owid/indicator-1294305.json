@@ -1,0 +1,18 @@
+{
+ "id": 1294305,
+ "name": "GDP per capita, PPP (constant 2021 international $)",
+ "unit": "international-$ in 2021 prices",
+ "shortName": "ny_gdp_pcap_pp_kd",
+ "nonRedistributable": false,
+ "updatedAt": "2026-09-10T01:06:14.000Z",
+ "origins": [
+  {
+   "producer": "Eurostat, OECD, IMF, and World Bank",
+   "title": "World Development Indicators",
+   "license": {
+    "url": "https://datacatalog.worldbank.org/search/dataset/0037712/World-Development-Indicators",
+    "name": "CC BY 4.0"
+   }
+  }
+ ]
+}

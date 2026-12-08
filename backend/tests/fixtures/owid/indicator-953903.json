@@ -1,0 +1,106 @@
+{
+ "id": 953903,
+ "name": "Population (historical)",
+ "unit": "people",
+ "shortName": "population_historical",
+ "nonRedistributable": false,
+ "updatedAt": "2026-11-23T23:08:25.000Z",
+ "origins": [
+  {
+   "producer": "PBL Netherlands Environmental Assessment Agency",
+   "title": "History Database of the Global Environment",
+   "license": {
+    "url": "https://doi.org/10.24416/UU01-AEZZIT",
+    "name": "CC BY 4.0"
+   }
+  },
+  {
+   "producer": "Gapminder",
+   "title": "Population",
+   "license": {
+    "url": "https://docs.google.com/document/d/1-RmthhS2EPMK_HIpnPctcXpB0n7ADSWnXa5Hb3PxNq4/edit?usp=sharing",
+    "name": "CC BY 4.0"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects – Interim Update",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "United Nations",
+   "title": "World Population Prospects",
+   "license": {
+    "url": "https://population.un.org/wpp/downloads/",
+    "name": "CC BY 3.0 IGO"
+   }
+  },
+  {
+   "producer": "Gapminder",
+   "title": "Systema Globalis",
+   "license": {
+    "url": "https://github.com/open-numbers/ddf--gapminder--systema_globalis",
+    "name": "CC BY 4.0"
+   }
+  }
+ ]
+}

@@ -1,0 +1,77 @@
+{
+ "hints": [],
+ "records": [
+  {
+   "indicatorId": "LR.AG15T99",
+   "geoUnit": "IND",
+   "year": 2024,
+   "value": 78.16253662109375,
+   "magnitude": null,
+   "qualifier": null
+  },
+  {
+   "indicatorId": "LR.AG15T99",
+   "geoUnit": "IND",
+   "year": 2025,
+   "value": 78.16654205322266,
+   "magnitude": null,
+   "qualifier": null
+  },
+  {
+   "indicatorId": "LR.AG15T99",
+   "geoUnit": "NER",
+   "year": 2018,
+   "value": 33.04999923706055,
+   "magnitude": null,
+   "qualifier": null
+  },
+  {
+   "indicatorId": "LR.AG15T99",
+   "geoUnit": "NER",
+   "year": 2022,
+   "value": 35.61000061035156,
+   "magnitude": null,
+   "qualifier": null
+  },
+  {
+   "indicatorId": "LR.AG15T99",
+   "geoUnit": "BRA",
+   "year": 2024,
+   "value": 94.73999786376953,
+   "magnitude": null,
+   "qualifier": null
+  },
+  {
+   "indicatorId": "LR.AG15T99",
+   "geoUnit": "BRA",
+   "year": 2025,
+   "value": 95.08968353271484,
+   "magnitude": null,
+   "qualifier": null
+  }
+ ],
+ "indicatorMetadata": [
+  {
+   "indicatorCode": "LR.AG15T99",
+   "name": "Adult literacy rate, population 15+ years, both sexes (%)",
+   "theme": "EDUCATION",
+   "lastDataUpdate": "12/11/2026",
+   "lastDataUpdateDescription": "November 2026 Data Release",
+   "glossaryTerms": [],
+   "disaggregations": [],
+   "dataAvailability": {
+    "totalRecordCount": 10189,
+    "timeLine": {
+     "min": 1970,
+     "max": 2025
+    },
+    "geoUnits": {
+     "types": [
+      "REGIONAL",
+      "NATIONAL"
+     ]
+    }
+   }
+  }
+ ]
+}

@@ -138,3 +138,61 @@ def test_record_pending_excludes_indicators(db_session, source, run):
     stage_rows(db_session, [_ind("A", "1", 2), _ind("B", "1", 2), _ind("N", "1", 5)])
     record_pending(db_session, source.id, run.id, True, ["B", "N"])
     assert [(p.indicator, p.change_type) for p in db_session.scalars(select(PendingChange))] == [("A", "altered")]
+
+
+def test_baseline_insert_uses_on_conflict_not_an_anti_join(db_session, source, run):
+    # Review fix (Task 5): `INSERT ... WHERE NOT EXISTS (SELECT ... FROM data_points)` was
+    # planned as a nested-loop anti-join over data_points when its stats said "empty"; a 3M-row
+    # baseline then ran for hours. The insert must rely on the (source_id, key_hash) unique
+    # constraint instead.
+    from sqlalchemy import text
+
+    from app.core import diff
+
+    stage_rows(db_session, [row(f"C{i}", "2024", i) for i in range(50)])
+    plan = "\n".join(r[0] for r in db_session.execute(
+        text("EXPLAIN " + diff.INSERT_NEW_SQL), {"sid": source.id, "rid": run.id}))
+    assert "Conflict" in plan
+    assert "Nested Loop" not in plan and "Anti" not in plan
+
+
+def test_baseline_into_empty_data_points_is_fast(db_session, source, run):
+    n = 60_000
+    t = time.monotonic()
+    stage_rows(db_session, [row(f"C{i % 300}", str(1900 + i // 300), i) for i in range(n)])
+    apply_diff(db_session, source.id, run.id, complete=True, record_changes=False)
+    assert time.monotonic() - t < 60
+    assert db_session.scalar(select(func.count()).select_from(DataPoint)) == n
+    # a second apply of the same staging inserts nothing new (ON CONFLICT DO NOTHING)
+    apply_diff(db_session, source.id, run.id, complete=True, record_changes=False)
+    assert db_session.scalar(select(func.count()).select_from(DataPoint)) == n
+
+
+# --- failed datasets: removals scoped per series (Plan 3b review M4) ------------------------
+
+def _ds(dataset, country, value):
+    return to_canonical(RawRow(dataset, "i", country, "2024", value))
+
+
+def test_failed_datasets_are_neither_removed_nor_counted(db_session, source, run):
+    from app.core.diff import record_pending
+    from app.models import PendingChange
+    seed(db_session, source, [_ds("A", "FRA", 1), _ds("A", "DEU", 2), _ds("B", "FRA", 3)])
+    stage_rows(db_session, [_ds("A", "FRA", 1)])  # A lost DEU; B failed (no rows)
+    assert compute_diff(db_session, source.id, True, failed_datasets=["B"]) == DiffResult(
+        existing=2, total=1, added=0, altered=0, removed=1)
+    record_pending(db_session, source.id, run.id, True, failed_datasets=["B"])
+    pend = db_session.scalars(select(PendingChange)).all()
+    assert [(p.dataset, p.country, p.change_type) for p in pend] == [("A", "DEU", "removed")]
+    apply_diff(db_session, source.id, run.id, True, record_changes=True, failed_datasets=["B"])
+    changes = db_session.scalars(select(Change)).all()
+    assert [(c.dataset, c.country, c.change_type) for c in changes] == [("A", "DEU", "removed")]
+    left = {(d.dataset, d.country) for d in db_session.scalars(select(DataPoint))}
+    assert left == {("A", "FRA"), ("B", "FRA")}
+
+
+def test_no_failed_datasets_is_unchanged(db_session, source, run):
+    seed(db_session, source, [_ds("A", "FRA", 1), _ds("B", "FRA", 3)])
+    stage_rows(db_session, [_ds("A", "FRA", 1)])
+    assert compute_diff(db_session, source.id, True, failed_datasets=[]).removed == 1
+    assert compute_diff(db_session, source.id, True).removed == 1

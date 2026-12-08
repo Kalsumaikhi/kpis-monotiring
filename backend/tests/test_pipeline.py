@@ -326,3 +326,47 @@ def test_prune_spares_queued_raw_file(env, db_session, tmp_path):
     db_session.flush()
     raw_store.prune(db_session, src.id, 1)
     assert Path(old.raw_path).exists()
+
+
+def test_download_client_sends_project_user_agent(env, monkeypatch):
+    import httpx
+    import respx
+
+    src, conn, sf = env
+    seen = []
+
+    def download(client, dest):
+        with respx.mock:
+            route = respx.get("https://example.org/a").mock(return_value=httpx.Response(200))
+            client.get("https://example.org/a")
+            client.get("https://example.org/a", headers={"User-Agent": "Own/2"})
+            seen.extend(c.request.headers["User-Agent"] for c in route.calls)
+        dest.write_text("raw")
+
+    monkeypatch.setattr(conn, "download", download)
+    pipeline.run_source(sf, "fake")
+    assert seen == ["KPI-Monitor/1.0", "Own/2"]
+
+
+def test_http_status_error_is_reduced_to_type_and_status(env, db_session):
+    import httpx
+
+    src, conn, sf = env
+
+    def failing(client, dest):
+        req = httpx.Request("GET", "https://data.example.org/path/SECRET?api_key=K")
+        httpx.Response(503, request=req).raise_for_status()
+
+    conn.download = failing
+    run = pipeline.run_source(sf, "fake")
+    assert run.error == "HTTPStatusError (HTTP 503)"
+
+    n = RecordingNotifier()
+    def notify(*a, **k):
+        req = httpx.Request("POST", "hooks.example.com/hooks/SECRET")  # no scheme: not a <url>
+        httpx.Response(404, request=req).raise_for_status()
+    n.notify_run = notify
+    conn.download = FakeConnector().download
+    conn.rows = [raw("AT", "2020", 1)]
+    run = pipeline.run_source(sf, "fake", notifier=n)
+    assert run.notify_error == "HTTPStatusError (HTTP 404)"

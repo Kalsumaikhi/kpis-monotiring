@@ -77,7 +77,9 @@ def test_sources_list_shape(client, db_session, source):
     assert set(s) == {"slug", "name", "area", "access", "enabled", "cron", "last_run",
                       "last_change_at", "rows_tracked", "changes_30d", "failing_streak",
                       "attribution", "incomplete", "noisy_targets", "last_success_at",
-                      "credential_id", "credential_name", "credential_supported", "logins_needed"}
+                      "credential_id", "credential_name", "credential_supported", "logins_needed",
+                      "supports_series", "series", "default_series", "needs_key", "needs_licence",
+                      "version", "default_version", "url_supported", "url"}
     assert s["rows_tracked"] == 2
     assert s["changes_30d"] == 1
     assert s["failing_streak"] == 2

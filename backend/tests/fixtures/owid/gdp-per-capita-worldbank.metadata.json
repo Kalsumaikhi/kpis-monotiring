@@ -1,0 +1,38 @@
+{
+ "chart": {
+  "title": "GDP per capita",
+  "note": "This data is expressed in international-$ at 2021 prices.",
+  "citation": "Eurostat, OECD, IMF, and World Bank (2026)",
+  "originalChartUrl": "https://ourworldindata.org/grapher/gdp-per-capita-worldbank?v=1&csvType=full&useColumnShortNames=true"
+ },
+ "columns": {
+  "ny_gdp_pcap_pp_kd": {
+   "titleShort": "GDP per capita",
+   "titleLong": "GDP per capita - World Bank – In constant international-$",
+   "shortUnit": "$",
+   "unit": "international-$ in 2021 prices",
+   "timespan": "1990-2025",
+   "type": "Numeric",
+   "owidVariableId": 1294305,
+   "shortName": "ny_gdp_pcap_pp_kd",
+   "lastUpdated": "2026-07-27",
+   "nextUpdate": "2027-01-23",
+   "citationShort": "Eurostat, OECD, IMF, and World Bank (2026) – with minor processing by Our World in Data",
+   "fullMetadata": "https://api.ourworldindata.org/v1/indicators/1294305.metadata.json"
+  },
+  "owid_region": {
+   "titleShort": "World region according to OWID",
+   "titleLong": "World region according to OWID",
+   "unit": "",
+   "timespan": "2023-2023",
+   "type": "Continent",
+   "owidVariableId": 900801,
+   "shortName": "owid_region",
+   "lastUpdated": "2023-01-01",
+   "citationShort": "Our World in Data",
+   "fullMetadata": "https://api.ourworldindata.org/v1/indicators/900801.metadata.json"
+  }
+ },
+ "dateDownloaded": "2026-12-02",
+ "activeFilters": {}
+}

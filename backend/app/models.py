@@ -118,6 +118,8 @@ class Run(Base):
     notify_error: Mapped[str | None] = mapped_column(Text)
     raw_path: Mapped[str | None] = mapped_column(Text)
     trigger: Mapped[str] = mapped_column(Text, server_default="schedule")  # schedule|manual|approve
+    # Fetched with the source's key (a connector with credential_hosts and a key set).
+    keyed: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 class Change(Base):

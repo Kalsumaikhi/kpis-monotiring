@@ -1,0 +1,15 @@
+entity,code,year,ny_gdp_pcap_pp_kd,owid_region
+Afghanistan,AFG,2023,1983.8126,Asia
+Afghanistan,AFG,2024,1964.4523,Asia
+Germany,DEU,2023,63140.195,Europe
+Germany,DEU,2024,62654.6,Europe
+Germany,DEU,2025,62823.773,Europe
+High-income countries,OWID_HIC,2023,57813.42,
+High-income countries,OWID_HIC,2024,58645.043,
+High-income countries,OWID_HIC,2025,59555.51,
+Kosovo,OWID_KOS,2023,14240.203,Europe
+Kosovo,OWID_KOS,2024,15716.293,Europe
+Kosovo,OWID_KOS,2025,16461.295,Europe
+World,OWID_WRL,2023,20894.867,
+World,OWID_WRL,2024,21393.184,
+World,OWID_WRL,2025,21913.51,

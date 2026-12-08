@@ -36,6 +36,17 @@ const nonLast = { added: 0, altered: 0, removed: 0 }
 beforeEach(() => { apiGet.mockReset(); apiSend.mockReset(); toasts.value = [] })
 
 describe('OverviewPage', () => {
+  it('a source that needs a key shows Needs a key with a link to Keys, not Failed', async () => {
+    const w = await mountPage([src({
+      slug: 'fred', name: 'FRED', needs_key: true, last_success_at: null,
+      last_run: { id: 2, status: 'failed', finished_at: '2026-11-20T10:00:00Z', ...nonLast },
+    })])
+    expect(w.text()).toContain('Needs a key')
+    expect(w.text()).not.toContain('Failed')
+    const link = w.get('[data-test=add-key]')
+    expect(link.attributes('href')).toBe('/settings#logins')
+    expect(w.get('[data-test=stat-attention]').text()).toContain('1')
+  })
   it('sorts attention sources first', async () => {
     const w = await mountPage([
       src({ slug: 'a', name: 'Alpha' }),

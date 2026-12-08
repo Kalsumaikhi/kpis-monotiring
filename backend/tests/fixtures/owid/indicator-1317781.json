@@ -1,0 +1,18 @@
+{
+ "id": 1317781,
+ "name": "Share of population in poverty ($3 a day, 2021 prices)",
+ "unit": "%",
+ "shortName": "headcount_ratio__ppp_version_2021__poverty_line_300__welfare_type_income_or_consumption__table_income_or_consumption_consolidated__survey_comparability_no_spells",
+ "nonRedistributable": false,
+ "updatedAt": "2026-10-05T10:46:15.000Z",
+ "origins": [
+  {
+   "producer": "World Bank Poverty and Inequality Platform",
+   "title": "World Bank Poverty and Inequality Platform (PIP)",
+   "license": {
+    "url": "https://datacatalog.worldbank.org/search/dataset/0063646",
+    "name": "CC0"
+   }
+  }
+ ]
+}

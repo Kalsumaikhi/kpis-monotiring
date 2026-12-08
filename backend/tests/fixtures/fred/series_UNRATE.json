@@ -1,0 +1,23 @@
+{
+ "realtime_start": "2026-11-28",
+ "realtime_end": "2026-11-28",
+ "seriess": [
+  {
+   "id": "UNRATE",
+   "realtime_start": "2026-11-28",
+   "realtime_end": "2026-11-28",
+   "title": "Unemployment Rate",
+   "observation_start": "1948-01-01",
+   "observation_end": "2026-10-01",
+   "frequency": "Monthly",
+   "frequency_short": "M",
+   "units": "Percent",
+   "units_short": "%",
+   "seasonal_adjustment": "Seasonally Adjusted",
+   "seasonal_adjustment_short": "SA",
+   "last_updated": "2026-11-06 07:46:02-06",
+   "popularity": 90,
+   "notes": "trimmed"
+  }
+ ]
+}

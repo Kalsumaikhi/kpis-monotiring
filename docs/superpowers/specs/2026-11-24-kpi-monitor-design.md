@@ -270,7 +270,14 @@ Usage rules (from contrast checks, WCAG AA 4.5:1 for text):
   - A key that is in use can't be deleted (409; the API lists what uses it).
   - HTTP 401/403 with a key → target/source status `key_rejected`, named in the incomplete-fetch warning.
   - Keys are not supported with "Needs a browser" (422 with an explanation) in this version.
-- **Out of scope:** OAuth/expiring tokens, browser logins for paid downloads.
+- **Out of scope:** OAuth/expiring tokens for custom KPIs, browser logins for paid downloads.
+- **Exception: token exchange for built-in connectors (amended 2026-12-02).** A built-in connector may trade a stored `basic` key for a short-lived token through the pipeline's restricted exchange hook (`exchange_key`; first user: ACLED's OAuth password grant). Rules:
+  - The exchange runs once per check, before the download, on a client that refuses any request that isn't https to one of the connector's declared key hosts.
+  - It must return a `header`, `query` or `basic` key (never a login). That key is sent like any stored key (only to the declared hosts), and nothing is stored: tokens are never saved or refreshed across checks.
+  - The exchanged token is redacted like the stored secret (raw file, run errors, warnings, Mattermost).
+  - A rejected exchange is `key_rejected`. Any other exchange failure fails the run, naming only the exception type.
+
+  This was a controller decision during Plan 3b, made under the user's instruction "fix everything as u see fit".
 
 ### 5.11 Browser logins with manual email codes (added 2026-11-26, approved)
 
