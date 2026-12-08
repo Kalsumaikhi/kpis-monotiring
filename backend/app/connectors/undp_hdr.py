@@ -31,13 +31,25 @@ Verified 2026-11-28 on hdr.undp.org:
 
 Rows: dataset "HDR" (composite, period = year) and "HDR-MPI" (period = survey years, e.g.
 "2022/2023"; indicators prefixed mpi_). Country is ISO3 (from the composite file for MPI).
-If the MPI table is missing or its layout changed, the run is incomplete (MPI rows are kept,
-nothing removed) and the composite data still goes in.
+The single-year rank and group columns (hdi_rank, gdi_group, gii_rank, rankdiff_hdi_phdi:
+only the edition's last year is published) are stored under the fixed period "latest", with
+the data year in the indicator description, so a new edition alters them instead of
+removing about 700 rows and adding them again under the new year.
+If the MPI table is missing, answers 404 or its layout changed, the run is incomplete (MPI
+rows are kept, nothing removed) and the composite data still goes in.
+
+Download: links are read from every href on the downloads page (HTML-unescaped, either quote
+type); of several matching links the latest edition wins (highest numbers in the file name).
+Redirects are followed by hand and every hop must stay https on hdr.undp.org.
+vintage = the editions in the file names ("HDR26 composite indices; gMPI 2026"); each edition
+restates the back series, so baseline_on_new_vintage stores the first run of a new edition as
+a silent baseline. A 404 for the MPI file keeps its name, so it does not change the vintage.
 """
 
 from __future__ import annotations
 
 import csv
+import html
 import io
 import json
 import os
@@ -56,8 +68,14 @@ from app.core.canonical import RawRow
 DOWNLOADS_URL = "https://hdr.undp.org/data-center/documentation-and-downloads"
 HEADERS = {"User-Agent": "KPI-Monitor/1.0"}
 HOST = "hdr.undp.org"
-_COMPOSITE_LINK = re.compile(r'href="([^"]*_Composite_indices_complete_time_series\.csv)"')
-_MPI_LINK = re.compile(r'href="([^"]*gMPI_Table1and2\.xlsx)"')
+_HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
+_COMPOSITE_LINK = re.compile(r"_Composite_indices_complete_time_series\.csv$")
+_MPI_LINK = re.compile(r"gMPI_Table1and2\.xlsx$")
+MAX_REDIRECTS = 5
+# Single-year rank and group columns (hdi_rank_2023, gdi_group_2023, ...): the year moves on
+# with each edition, so they are stored under this fixed period instead.
+LATEST = "latest"
+_RANK_OR_GROUP = re.compile(r"rank|group")
 ID_COLS = ("iso3", "country")
 WORLD = "ZZK.WORLD"
 _YEAR_COL = re.compile(r"^(.+)_(\d{4})$")
@@ -135,12 +153,49 @@ class _MpiProblem(Exception):
     """The MPI table can't be used; str(e) is the warning."""
 
 
+class _NotFound(RuntimeError):
+    """HTTP 404 for a file the downloads page links to."""
+
+
+def _on_site(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.hostname == HOST
+
+
+def _send(client: httpx.Client, url: str) -> httpx.Response:
+    """GET with redirects followed by hand, so every hop is re-checked: https on
+    hdr.undp.org only. Returns an open streaming response with status 200 (the caller
+    closes it); raises _NotFound for 404 and RuntimeError otherwise, with no URL in it."""
+    for _ in range(MAX_REDIRECTS + 1):
+        try:
+            resp = client.send(client.build_request("GET", url, headers=HEADERS),
+                               stream=True, follow_redirects=False)
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            raise RuntimeError(f"HDR request failed ({type(e).__name__})") from None
+        if resp.is_redirect:
+            location = resp.headers.get("location", "")
+            resp.close()
+            url = urljoin(url, location)
+            if not _on_site(url):
+                raise RuntimeError("HDR redirect off site refused")
+            continue
+        if resp.status_code != 200:
+            resp.close()
+            cls = _NotFound if resp.status_code == 404 else RuntimeError
+            raise cls(f"HDR download failed (HTTP {resp.status_code})")
+        return resp
+    raise RuntimeError("HDR download failed (too many redirects)")
+
+
 class UndpHdr:
     slug = "undp-hdr"
     name = "UNDP Human Development Reports"
     area = "social"
     access = "url"
     raw_suffix = ".zip"
+    # Each edition recalculates the whole back series: the first run that finds a new edition
+    # (vintage, from the file names) is stored as a silent baseline (pipeline hook).
+    baseline_on_new_vintage = True
     attribution = ("Source: UNDP Human Development Report Office, Human Development Reports "
                    "data (CC BY 3.0 IGO)")
 
@@ -158,12 +213,19 @@ class UndpHdr:
             with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
                 self._stream(client, composite, tmp)
                 z.write(tmp, "composite.csv")
+                mpi_error = None
                 if mpi is not None:
-                    self._stream(client, mpi, tmp)
-                    z.write(tmp, "mpi.xlsx")
-                z.writestr("sources.json", json.dumps({
-                    "composite": PurePosixPath(urlsplit(composite).path).name,
-                    "mpi": PurePosixPath(urlsplit(mpi).path).name if mpi else None}))
+                    try:
+                        self._stream(client, mpi, tmp)
+                    except _NotFound:
+                        mpi_error = "HTTP 404"  # the run is incomplete, MPI rows are kept
+                    else:
+                        z.write(tmp, "mpi.xlsx")
+                sources = {"composite": PurePosixPath(urlsplit(composite).path).name,
+                           "mpi": PurePosixPath(urlsplit(mpi).path).name if mpi else None}
+                if mpi_error:
+                    sources["mpi_error"] = mpi_error
+                z.writestr("sources.json", json.dumps(sources))
             os.replace(part, dest)
         finally:
             tmp.unlink(missing_ok=True)
@@ -171,34 +233,43 @@ class UndpHdr:
 
     @staticmethod
     def _link(page: str, pattern: re.Pattern) -> str | None:
-        for href in pattern.findall(page):
-            url = urljoin(DOWNLOADS_URL, href)
-            parts = urlsplit(url)
-            if parts.scheme == "https" and parts.hostname == HOST:
-                return url
-        return None
+        """The https link on hdr.undp.org whose file name matches, of the latest edition
+        (the highest numbers in the file name: HDR26 over HDR25, 2026_gMPI over 2025_gMPI);
+        on a tie the first on the page. Hrefs are HTML-unescaped, in either quote type."""
+        best: tuple[tuple[int, ...], str] | None = None
+        for href in _HREF.findall(page):
+            url = urljoin(DOWNLOADS_URL, html.unescape(href).strip())
+            if not _on_site(url):
+                continue
+            name = PurePosixPath(urlsplit(url).path).name
+            if not pattern.search(name):
+                continue
+            key = tuple(int(n) for n in re.findall(r"\d+", name))
+            if best is None or key > best[0]:
+                best = (key, url)
+        return best[1] if best else None
 
     @staticmethod
     def _get_text(client: httpx.Client, url: str) -> str:
+        resp = _send(client, url)
         try:
-            resp = client.get(url, headers=HEADERS, follow_redirects=True)
+            return resp.read().decode(resp.encoding or "utf-8", errors="replace")
         except httpx.HTTPError as e:
             raise RuntimeError(f"HDR request failed ({type(e).__name__})") from None
-        if resp.status_code != 200:
-            raise RuntimeError(f"HDR download failed (HTTP {resp.status_code})")
-        return resp.text
+        finally:
+            resp.close()
 
     @staticmethod
     def _stream(client: httpx.Client, url: str, dest: Path) -> None:
+        resp = _send(client, url)
         try:
-            with client.stream("GET", url, headers=HEADERS, follow_redirects=True) as resp:
-                if resp.status_code != 200:
-                    raise RuntimeError(f"HDR download failed (HTTP {resp.status_code})")
-                with open(dest, "wb") as f:
-                    for chunk in resp.iter_bytes(1 << 20):
-                        f.write(chunk)
+            with open(dest, "wb") as f:
+                for chunk in resp.iter_bytes(1 << 20):
+                    f.write(chunk)
         except httpx.HTTPError as e:
             raise RuntimeError(f"HDR request failed ({type(e).__name__})") from None
+        finally:
+            resp.close()
 
     # --- parse ---------------------------------------------------------------------------
 
@@ -211,14 +282,17 @@ class UndpHdr:
             sources = json.loads(z.read("sources.json"))
             text = _decode(z.read("composite.csv"))
             mpi_bytes = z.read("mpi.xlsx") if "mpi.xlsx" in names else None
-        header, codes = _check_composite(text)
+        header, codes, latest = _check_composite(text)
         iso_by_name = {r["country"].strip(): r["iso3"].strip()
                        for r in csv.DictReader(io.StringIO(text)) if r.get("iso3")}
 
         warnings: list[str] = []
         complete = True
         mpi_rows: list[RawRow] = []
-        if mpi_bytes is None or not sources.get("mpi"):
+        if sources.get("mpi_error"):
+            complete = False
+            warnings.append(f"MPI table download failed ({sources['mpi_error']}); {NO_MPI}")
+        elif mpi_bytes is None or not sources.get("mpi"):
             complete = False
             warnings.append(f"MPI table not found on the HDR downloads page; {NO_MPI}")
         else:
@@ -232,12 +306,16 @@ class UndpHdr:
                     warnings.append("MPI countries without an ISO3 code in the HDR file: "
                                     + ", ".join(sorted(unmatched)))
 
-        indicators = [IndicatorMeta(code=c, name=CODEBOOK.get(c, c)) for c in codes]
+        indicators = [IndicatorMeta(
+            code=c, name=CODEBOOK.get(c, c),
+            description=(f"Latest edition only (stored under period \"{LATEST}\"); "
+                         f"data year {latest[c]}") if c in latest else None)
+            for c in codes]
         if mpi_rows:
             indicators += [IndicatorMeta(code=code, name=name, unit=unit)
                            for code, name, unit, _ in MPI_COLUMNS.values()]
         return ParseResult(
-            rows=_chain(_composite_rows(text, header), mpi_rows),
+            rows=_chain(_composite_rows(text, header, latest), mpi_rows),
             complete=complete,
             indicators=indicators,
             vintage=_vintage(sources),
@@ -255,29 +333,31 @@ def _decode(data: bytes) -> str:
     return text
 
 
-def _check_composite(text: str) -> tuple[list[str], list[str]]:
+def _check_composite(text: str) -> tuple[list[str], list[str], dict[str, str]]:
+    """(header, indicator codes, {single-year rank or group code: its year})."""
     reader = csv.reader(io.StringIO(text))
     header = [h.strip() for h in next(reader, [])]
     missing = [c for c in ID_COLS if c not in header]
     if missing:
         raise ValueError(f"HDR composite CSV lacks columns: {missing}")
-    codes: list[str] = []
+    years: dict[str, list[str]] = {}
     for h in header:
-        m = _YEAR_COL.match(h)
-        if m and m.group(1) not in codes:
-            codes.append(m.group(1))
+        if m := _YEAR_COL.match(h):
+            years.setdefault(m.group(1), []).append(m.group(2))
+    codes = list(years)
+    latest = {c: y[0] for c, y in years.items() if len(y) == 1 and _RANK_OR_GROUP.search(c)}
     if not codes:
         raise ValueError("HDR composite CSV has no year columns")
     iso = header.index("iso3")
     if not any(row and row[iso].strip() == WORLD for row in reader):
         raise ValueError(f"HDR composite CSV has no World row ({WORLD}); truncated file?")
-    return header, codes
+    return header, codes, latest
 
 
-def _composite_rows(text: str, header: list[str]) -> Iterator[RawRow]:
+def _composite_rows(text: str, header: list[str], latest: dict[str, str]) -> Iterator[RawRow]:
     iso = header.index("iso3")
-    cols = [(i, m.group(1), m.group(2)) for i, h in enumerate(header)
-            if (m := _YEAR_COL.match(h))]
+    cols = [(i, m.group(1), LATEST if m.group(1) in latest else m.group(2))
+            for i, h in enumerate(header) if (m := _YEAR_COL.match(h))]
     for row in csv.reader(io.StringIO(text)):
         if not row or row[iso].strip() in ("", "iso3"):
             continue

@@ -51,13 +51,13 @@ def test_parse_composite(tmp_path):
     assert _get(rows, "hdi", "AFG", "2023").value == "0.496"
     assert _get(rows, "hdi", "AFG", "1990").value == "0.285"
     assert _get(rows, "hdi", "AGO", "1990") is None  # empty cell: no row
-    assert _get(rows, "hdi_rank", "AFG", "2023").value == "181"
+    assert _get(rows, "hdi_rank", "AFG", "latest").value == "181"
     assert _get(rows, "gii", "NOR", "2023") is not None
     assert _get(rows, "hdi", "ZZK.WORLD", "2023").value == "0.756"  # aggregates kept
     assert _get(rows, "hdi", "CIV", "2023").value == "0.582"
     assert {r.dataset for r in rows} == {"HDR", "HDR-MPI"}
     hdr = [r for r in rows if r.dataset == "HDR"]
-    assert all(len(r.period) == 4 and r.period.isdigit() for r in hdr)
+    assert all((len(r.period) == 4 and r.period.isdigit()) or r.period == "latest" for r in hdr)
     names = {i.code: i.name for i in res.indicators}
     assert names["hdi"] == "Human Development Index (value)"
     assert names["gdi"] == "Gender Development Index (value)"
@@ -200,3 +200,82 @@ def test_unmatched_mpi_country_keeps_the_name_and_warns(tmp_path):
     rows = [r for r in res.rows if r.dataset == "HDR-MPI"]
     assert _get(rows, "mpi_value", "Algeria", "2018/2019") is not None
     assert "MPI countries without an ISO3 code in the HDR file: Algeria" in res.warnings
+
+
+# --- final wave ---------------------------------------------------------------------------
+
+def test_single_year_rank_and_group_indicators_use_period_latest(tmp_path):
+    res = UndpHdr().parse(_raw(tmp_path))
+    rows = [r for r in res.rows if r.dataset == "HDR"]
+    for code in ("hdi_rank", "gdi_group", "gii_rank", "rankdiff_hdi_phdi"):
+        assert {r.period for r in rows if r.indicator == code} == {"latest"}, code
+    assert _get(rows, "hdi_rank", "AFG", "latest").value == "181"
+    assert _get(rows, "hdi", "AFG", "2023") is not None  # time series keep their years
+    desc = {i.code: i.description for i in res.indicators}
+    assert "2023" in desc["hdi_rank"]
+
+
+def test_new_edition_is_a_silent_baseline():
+    assert UndpHdr.baseline_on_new_vintage is True
+
+
+def _page(*hrefs, quote='"'):
+    return "".join(f"<a href={quote}{h}{quote}>x</a>" for h in hrefs)
+
+
+def test_link_regex_unescapes_accepts_quotes_and_picks_latest_edition():
+    old = "https://hdr.undp.org/sites/default/files/2025_HDR/HDR25_Composite_indices_complete_time_series.csv"
+    new = "/sites/default/files/2026_HDR/HDR26_Composite_indices_complete_time_series.csv?v=1&amp;x=2"
+    page = _page(old) + _page(new, quote="'")
+    from app.connectors.undp_hdr import _COMPOSITE_LINK, _MPI_LINK
+    assert UndpHdr._link(page, _COMPOSITE_LINK) == (
+        "https://hdr.undp.org/sites/default/files/2026_HDR/"
+        "HDR26_Composite_indices_complete_time_series.csv?v=1&x=2")
+    mpi = _page("https://hdr.undp.org/a/2026_gMPI_Table1and2.xlsx",
+                "https://hdr.undp.org/b/2025_gMPI_Table1and2.xlsx", quote="'")
+    assert UndpHdr._link(mpi, _MPI_LINK) == "https://hdr.undp.org/a/2026_gMPI_Table1and2.xlsx"
+
+
+@respx.mock
+def test_redirect_off_site_is_refused(tmp_path):
+    respx.get(DOWNLOADS_URL).mock(return_value=httpx.Response(
+        200, text=(FX / "downloads.html").read_text()))
+    respx.get(CSV_URL).mock(return_value=httpx.Response(
+        302, headers={"location": "https://evil.example.com/x.csv"}))
+    evil = respx.get("https://evil.example.com/x.csv").mock(return_value=httpx.Response(200))
+    with pytest.raises(RuntimeError, match="HDR redirect off site refused"):
+        with httpx.Client(follow_redirects=True) as client:
+            UndpHdr().download(client, tmp_path / "raw.zip")
+    assert not evil.called
+
+
+@respx.mock
+def test_redirect_on_site_is_followed(tmp_path):
+    moved = "https://hdr.undp.org/data-center/downloads-moved"
+    respx.get(DOWNLOADS_URL).mock(return_value=httpx.Response(301, headers={"location": moved}))
+    respx.get(moved).mock(return_value=httpx.Response(
+        200, text=(FX / "downloads.html").read_text()))
+    respx.get(CSV_URL).mock(return_value=httpx.Response(
+        200, content=(FX / "composite.csv").read_bytes()))
+    respx.get(MPI_URL).mock(return_value=httpx.Response(200, content=(FX / "mpi.xlsx").read_bytes()))
+    dest = tmp_path / "raw.zip"
+    with httpx.Client(follow_redirects=True) as client:
+        UndpHdr().download(client, dest)
+    assert UndpHdr().parse(dest).complete is True
+
+
+@respx.mock
+def test_mpi_404_is_incomplete_not_failed(tmp_path):
+    respx.get(DOWNLOADS_URL).mock(return_value=httpx.Response(
+        200, text=(FX / "downloads.html").read_text()))
+    respx.get(CSV_URL).mock(return_value=httpx.Response(
+        200, content=(FX / "composite.csv").read_bytes()))
+    respx.get(MPI_URL).mock(return_value=httpx.Response(404))
+    dest = tmp_path / "raw.zip"
+    with httpx.Client() as client:
+        UndpHdr().download(client, dest)
+    res = UndpHdr().parse(dest)
+    assert res.complete is False
+    assert res.warnings == ["MPI table download failed (HTTP 404); MPI rows kept as they are"]
+    assert {r.dataset for r in res.rows} == {"HDR"}
+    assert res.vintage == "HDR25 composite indices; gMPI 2026"  # stable: no false new release
