@@ -308,3 +308,43 @@ def test_incomplete_run_removes_nothing_end_to_end(db_session, session_factory):
     assert run.error.startswith("incomplete: 1 of 2 series failed: HEXPCSTPPPCAP.HER.PU")
     assert db_session.scalar(select(func.count()).select_from(DataPoint).where(
         DataPoint.source_id == src.id, DataPoint.dataset == "HEXPCSTPPPCAP.HER.PU")) == 4
+
+
+# --- review wave I1: a release run with one series failing ----------------------------------
+
+def _restated(sid: str, factor: float) -> dict:
+    body = _fx(f"{sid}.json")
+    for rec in body["records"]:
+        if isinstance(rec.get("value"), (int, float)):
+            rec["value"] = rec["value"] * factor
+    return body
+
+
+@respx.mock
+def test_release_run_with_a_failed_series_then_recovery_is_silent(db_session, session_factory,
+                                                                  monkeypatch):
+    from app.core import pipeline
+    from app.models import Change, Source
+    from sqlalchemy import func, select
+
+    monkeypatch.setattr(Uis, "RETRY_PAUSE", 0, raising=False)
+    db_session.add(Source(slug="uis", name="UIS", area="cultural", access="api",
+                          config={"series": TWO}))
+    db_session.flush()
+    version = respx.get(f"{API}/versions/default").mock(
+        return_value=httpx.Response(200, json=_fx("versions_default.json")))
+    lit = _mock(TWO[0])
+    _mock(TWO[1])
+    assert pipeline.run_source(session_factory, "uis").status == "baseline"
+    # release v2: literacy restated, spending fails (404) and keeps its v1 values
+    v2 = {**_fx("versions_default.json"), "version": "20270301-aaaaaaaa"}
+    version.mock(return_value=httpx.Response(200, json=v2))
+    lit.mock(return_value=httpx.Response(200, json=_restated(TWO[0], 1.01)))
+    spend = _mock(TWO[1], body={"detail": "not found"}, status=404)
+    run = pipeline.run_source(session_factory, "uis")
+    assert run.status == "baseline" and "new release" in run.error, run.error
+    # same release, spending back with its restated history: no alerts for it
+    spend.mock(return_value=httpx.Response(200, json=_restated(TWO[1], 1.02)))
+    run = pipeline.run_source(session_factory, "uis")
+    assert run.status == "no_change" and run.altered == 0, run.error
+    assert db_session.scalar(select(func.count()).select_from(Change)) == 0

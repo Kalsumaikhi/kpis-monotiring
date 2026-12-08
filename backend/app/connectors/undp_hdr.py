@@ -42,9 +42,13 @@ Download: links are read from every href on the downloads page (HTML-unescaped, 
 type); of several matching links the latest edition wins (highest numbers in the file name).
 Redirects are followed by hand and every hop must stay https on hdr.undp.org.
 Each file is capped at MAX_FILE (100 MB) and the page at MAX_PAGE (5 MB); more fails the run.
-vintage = the editions in the file names ("HDR26 composite indices; gMPI 2026"); each edition
+vintage = the composite edition from its file name ("HDR26 composite indices"); each edition
 restates the back series, so baseline_on_new_vintage stores the first run of a new edition as
-a silent baseline. A 404 for the MPI file keeps its name, so it does not change the vintage.
+a silent baseline. The MPI table has its own edition ("gMPI 2026", from its file name),
+tracked apart as ParseResult.part_vintages["mpi"]: a new MPI edition, or MPI rows after runs
+without any, are stored silently for the MPI indicators only. A run with no MPI rows (404,
+no link, changed layout) keeps the stored MPI edition and rows. The incomplete warnings start
+with "incomplete: " (the Incomplete badge and the Mattermost note read it).
 """
 
 from __future__ import annotations
@@ -85,6 +89,7 @@ _YEAR_COL = re.compile(r"^(.+)_(\d{4})$")
 _SURVEY = re.compile(r"^(\d{4}(?:/\d{4})?) [A-Z]")
 MPI_ALIASES = {"Naoero": "NRU"}
 NO_MPI = "MPI rows kept as they are"
+INCOMPLETE = "incomplete: "  # the prefix the Incomplete badge and the Mattermost note read
 
 # HDR25_Composite_indices_metadata.xlsx, sheet "codebook" (short name -> full name)
 CODEBOOK = {
@@ -304,35 +309,44 @@ class UndpHdr:
         mpi_rows: list[RawRow] = []
         if sources.get("mpi_error"):
             complete = False
-            warnings.append(f"MPI table download failed ({sources['mpi_error']}); {NO_MPI}")
+            warnings.append(f"{INCOMPLETE}MPI table download failed ({sources['mpi_error']}), "
+                            f"{NO_MPI}")
         elif mpi_bytes is None or not sources.get("mpi"):
             complete = False
-            warnings.append(f"MPI table not found on the HDR downloads page; {NO_MPI}")
+            warnings.append(f"{INCOMPLETE}MPI table not found on the HDR downloads page, {NO_MPI}")
         else:
             try:
                 mpi_rows, unmatched = _mpi_rows(mpi_bytes, iso_by_name)
             except _MpiProblem as e:
                 complete = False
-                warnings.append(f"{e}; {NO_MPI}")
+                warnings.append(f"{INCOMPLETE}{e}, {NO_MPI}")
             else:
                 if unmatched:
                     warnings.append("MPI countries without an ISO3 code in the HDR file: "
                                     + ", ".join(sorted(unmatched)))
 
+        warnings.sort(key=lambda w: not w.startswith(INCOMPLETE))  # the incomplete note first
         indicators = [IndicatorMeta(
             code=c, name=CODEBOOK.get(c, c),
             description=(f"Latest edition only (stored under period \"{LATEST}\"); "
                          f"data year {latest[c]}") if c in latest else None)
             for c in codes]
+        parts: dict[str, tuple[str, list[str]]] = {}
         if mpi_rows:
             indicators += [IndicatorMeta(code=code, name=name, unit=unit)
                            for code, name, unit, _ in MPI_COLUMNS.values()]
+            # The MPI table has its own edition (October): tracked apart from the composite
+            # release, so a new MPI edition or the first MPI rows after a run without them
+            # are stored silently, MPI only (pipeline, part_vintages).
+            parts["mpi"] = (_mpi_edition(sources),
+                            [code for code, _, _, _ in MPI_COLUMNS.values()])
         return ParseResult(
             rows=_chain(_composite_rows(text, header, latest), mpi_rows),
             complete=complete,
             indicators=indicators,
             vintage=_vintage(sources),
             warnings=warnings,
+            part_vintages=parts,
         )
 
 
@@ -434,11 +448,12 @@ def _chain(first: Iterator[RawRow], second: list[RawRow]) -> Iterator[RawRow]:
 
 
 def _vintage(sources: dict) -> str | None:
-    parts = []
+    """The composite edition only, e.g. "HDR26 composite indices" (never contains "; ", the
+    run-error marker separator); the MPI edition is tracked apart (part_vintages)."""
     comp = str(sources.get("composite") or "")
-    if comp:
-        parts.append(f"{comp.split('_', 1)[0]} composite indices")
+    return f"{comp.split('_', 1)[0]} composite indices" if comp else None
+
+
+def _mpi_edition(sources: dict) -> str:
     mpi = str(sources.get("mpi") or "")
-    if mpi:
-        parts.append(f"gMPI {mpi.split('_', 1)[0]}")
-    return "; ".join(parts) or None
+    return f"gMPI {mpi.split('_', 1)[0]}" if mpi else "gMPI"

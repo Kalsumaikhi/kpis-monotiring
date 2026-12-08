@@ -711,3 +711,43 @@ def test_connector_already_incomplete_is_not_scoped():
     r = ParseResult(rows=[], complete=False, indicators=[])
     curated.apply_series_failures(r, {"B": "HTTP 404"}, ["A", "B"])
     assert r.complete is False and r.failed_series is None
+
+
+# --- review wave I1: a release run that is also incomplete -----------------------------------
+
+class ReleaseCurated(CuratedFake):
+    baseline_on_new_vintage = True
+
+    def __init__(self):
+        super().__init__()
+        self.vintage = "v1"
+
+    def parse(self, raw):
+        result = super().parse(raw)
+        result.vintage = self.vintage
+        return result
+
+
+def test_failed_series_in_a_release_run_rebaselines_silently_later(db_session, session_factory,
+                                                                    monkeypatch):
+    src = Source(slug="cur", name="Curated", area="economic", access="api")
+    db_session.add(src)
+    db_session.flush()
+    conn = ReleaseCurated()
+    monkeypatch.setitem(registry.CONNECTORS, "cur", conn)
+    sf = session_factory
+    assert pipeline.run_source(sf, "cur").status == "baseline"  # v1: A=1, B=1
+    conn.vintage, conn.values, conn.missing = "v2", {"A": 2.0}, {"B"}
+    run = pipeline.run_source(sf, "cur")  # release v2; B failed and keeps its v1 value
+    assert run.status == "baseline" and "new release v2" in run.error
+    assert "B (HTTP 404)" in run.error
+    db_session.expire_all()
+    assert db_session.get(Source, src.id).config["series_seen"] == ["A"]
+    conn.missing, conn.values = set(), {"A": 2.0, "B": 7.0}  # B back with restated history
+    run = pipeline.run_source(sf, "cur")
+    assert run.status == "no_change" and run.altered == 0 and _changes(db_session, src.id) == 0
+    assert _points(db_session, src.id)["B"] == 7
+    db_session.expire_all()
+    assert db_session.get(Source, src.id).config["series_seen"] == ["A", "B"]
+    conn.values = {"A": 2.0, "B": 8.0}  # from then on B alerts as usual
+    assert pipeline.run_source(sf, "cur").altered == 1

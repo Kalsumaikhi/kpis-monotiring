@@ -511,7 +511,10 @@ def _series_baseline(session: Session, connector, source_id: int, parsed):
     with no rows in a complete parse makes it incomplete, in place), then add the indicators
     of series fetched for the first time to the silent-baseline list. Returns that list and a
     function that records the staged series as seen (call it only when data is applied,
-    before the commit), or None for other connectors."""
+    before the commit), or None for other connectors. Called with release=True (a new-release
+    baseline), it keeps only the series staged now: a series that failed in the release run
+    still holds the old release's values, so its next successful fetch must be a silent
+    baseline (the new-series path), not alerts for its restated history."""
     excl = list(parsed.baseline_indicators)
     if not curated.supports_series(connector):
         return excl, None
@@ -520,7 +523,28 @@ def _series_baseline(session: Session, connector, source_id: int, parsed):
     curated.check_staged_series(session, parsed, current)
     seen = [s for s in curated.seen_series(session, source) if s in current]
     new_indicators, staged = curated.staged_baseline(session, seen)
-    return [*excl, *new_indicators], lambda: curated.mark_seen(source, seen, staged, current)
+    return [*excl, *new_indicators], \
+        lambda release=False: curated.mark_seen(source, [] if release else seen, staged, current)
+
+
+def _part_baseline(session: Session, source_id: int, parsed):
+    """ParseResult.part_vintages (base.py): the indicators of parts whose edition differs from
+    the one stored in Source.config["part_vintages"] (none stored included), to store silently,
+    and a function that records the editions of the parts present (call it only when data is
+    applied, before the commit; the source lock is held)."""
+    parts = parsed.part_vintages or {}
+    if not parts:
+        return [], None
+    source = session.get(Source, source_id)
+    stored = dict((source.config or {}).get("part_vintages") or {})
+    excl = [code for name, (edition, codes) in sorted(parts.items())
+            if stored.get(name) != edition for code in codes]
+
+    def record() -> None:
+        merged = {**stored, **{name: edition for name, (edition, _) in parts.items()}}
+        source.config = {**(source.config or {}), "part_vintages": merged}
+
+    return excl, record
 
 
 def _new_vintage(session: Session, connector, source_id: int, run_id: int,
@@ -676,6 +700,8 @@ def run_source(
             parsed = connector.parse(dest)
             stage_rows(session, _canonical_rows(parsed.rows))
             excl, mark_seen = _series_baseline(session, connector, source.id, parsed)
+            part_excl, mark_parts = _part_baseline(session, source.id, parsed)
+            excl = [*excl, *part_excl]
             # Series that failed on their own: their rows are left alone, the rest diffs fully.
             complete, failed = curated.diff_scope(parsed)
             diff = compute_diff(session, source.id, complete, excl, failed)
@@ -740,7 +766,9 @@ def run_source(
                            exclude_indicators=excl, failed_datasets=failed)
                 status = "ok"
             if mark_seen is not None and status != "suspect_pending":
-                mark_seen()
+                mark_seen(release=new_release)
+            if mark_parts is not None and status != "suspect_pending":
+                mark_parts()
             _finish(session, run, status, diff, parsed.indicators, parsed.vintage, warnings)
         except Exception as e:  # noqa: BLE001
             run = _fail(session, run_id, e, cred, sent=state.cred if state is not None else None)
@@ -784,12 +812,16 @@ def approve_run(session_factory: SessionFactory, run_id: int, notifier: Notifier
             parsed = connector.parse(Path(run.raw_path))
             stage_rows(session, _canonical_rows(parsed.rows))
             excl, mark_seen = _series_baseline(session, connector, source.id, parsed)
+            part_excl, mark_parts = _part_baseline(session, source.id, parsed)
+            excl = [*excl, *part_excl]
             complete, failed = curated.diff_scope(parsed)
             diff = compute_diff(session, source.id, complete, excl, failed)
             apply_diff(session, source.id, run.id, complete, record_changes=True,
                        exclude_indicators=excl, failed_datasets=failed)
             if mark_seen is not None:
                 mark_seen()
+            if mark_parts is not None:
+                mark_parts()
             run.trigger = "approve"
             run.error = None
             # The raw file is the single source of truth: changes were just recorded from it.

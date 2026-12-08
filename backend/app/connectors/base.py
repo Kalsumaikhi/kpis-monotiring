@@ -36,6 +36,12 @@ class ParseResult:
     failed_series: dict[str, str] | None = None
     # The "incomplete: ..." warning apply_series_failures put first (replaced on a merge).
     series_warning: str | None = None
+    # Parts of a source released on their own schedule (UNDP HDR's MPI table):
+    # {part: (edition, [indicator codes])}, for the parts present in this parse. When a part's
+    # edition differs from the one stored for the source (or none is stored: the previous
+    # applied runs had no rows of it), its indicators are stored as a silent baseline this
+    # run. A part absent from the parse keeps its stored edition (its rows are kept too).
+    part_vintages: dict[str, tuple[str, list[str]]] = field(default_factory=dict)
 
 
 class KeyFailure(Exception):

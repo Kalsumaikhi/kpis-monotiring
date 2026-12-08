@@ -62,7 +62,9 @@ def test_parse_composite(tmp_path):
     assert names["hdi"] == "Human Development Index (value)"
     assert names["gdi"] == "Gender Development Index (value)"
     assert names["mpi_value"] == "Multidimensional Poverty Index (value)"
-    assert res.vintage == "HDR25 composite indices; gMPI 2026"
+    assert res.vintage == "HDR25 composite indices"  # the composite edition only (M2)
+    codes = [i.code for i in res.indicators if i.code.startswith("mpi_")]
+    assert res.part_vintages == {"mpi": ("gMPI 2026", codes)} and len(codes) == 9
 
 
 def test_parse_mpi(tmp_path):
@@ -142,7 +144,9 @@ def test_download_without_mpi_link_still_downloads(tmp_path):
         UndpHdr().download(client, dest)
     res = UndpHdr().parse(dest)
     assert res.complete is False
-    assert res.warnings == ["MPI table not found on the HDR downloads page; MPI rows kept as they are"]
+    assert res.warnings == ["incomplete: MPI table not found on the HDR downloads page, "
+                            "MPI rows kept as they are"]
+    assert res.part_vintages == {}
     assert {r.dataset for r in res.rows} == {"HDR"}
 
 
@@ -183,14 +187,15 @@ def test_changed_mpi_layout_is_incomplete_not_removed(tmp_path):
     wb.save(p)
     res = UndpHdr().parse(_raw(tmp_path, mpi=p.read_bytes()))
     assert res.complete is False
-    assert res.warnings[0].startswith("MPI table layout changed")
+    assert res.warnings[0].startswith("incomplete: MPI table layout changed")
     assert {r.dataset for r in res.rows} == {"HDR"}
 
 
 def test_mpi_member_that_is_not_a_workbook_is_incomplete(tmp_path):
     res = UndpHdr().parse(_raw(tmp_path, mpi=b"<html>error</html>"))
     assert res.complete is False
-    assert res.warnings[0] == "MPI table could not be read (not an xlsx workbook); MPI rows kept as they are"
+    assert res.warnings[0] == ("incomplete: MPI table could not be read (not an xlsx workbook), "
+                               "MPI rows kept as they are")
 
 
 def test_unmatched_mpi_country_keeps_the_name_and_warns(tmp_path):
@@ -276,9 +281,11 @@ def test_mpi_404_is_incomplete_not_failed(tmp_path):
         UndpHdr().download(client, dest)
     res = UndpHdr().parse(dest)
     assert res.complete is False
-    assert res.warnings == ["MPI table download failed (HTTP 404); MPI rows kept as they are"]
+    assert res.warnings == ["incomplete: MPI table download failed (HTTP 404), "
+                            "MPI rows kept as they are"]
     assert {r.dataset for r in res.rows} == {"HDR"}
-    assert res.vintage == "HDR25 composite indices; gMPI 2026"  # stable: no false new release
+    assert res.vintage == "HDR25 composite indices"  # stable: no false new release
+    assert res.part_vintages == {}  # no MPI rows: the stored MPI edition is kept
 
 
 @respx.mock
@@ -294,3 +301,99 @@ def test_download_size_cap(tmp_path, monkeypatch):
         with httpx.Client() as client:
             UndpHdr().download(client, tmp_path / "raw.zip")
     assert not (tmp_path / "raw.zip").exists()
+
+
+# --- review wave: incomplete prefix, vintage, MPI edition tracked apart (I1, I2, M1, M2) ----
+
+def test_vintage_never_contains_the_marker_separator(tmp_path):
+    res = UndpHdr().parse(_raw(tmp_path))
+    assert "; " not in res.vintage
+
+
+CSV26_URL = CSV_URL.replace("2025_HDR/HDR25", "2026_HDR/HDR26")
+MPI25_URL = MPI_URL.replace("2026_gMPI", "2025_gMPI")
+
+
+def _mpi_bytes(factor: float = 1.0) -> bytes:
+    import io
+    wb = openpyxl.load_workbook(FX / "mpi.xlsx")
+    ws = wb.worksheets[0]
+    for row in ws.iter_rows():
+        for c in row:
+            if c.column > 3 and isinstance(c.value, float):
+                c.value = c.value * factor
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _serve(composite=CSV_URL, mpi=MPI_URL, mpi_response=None, csv=None):
+    page = (FX / "downloads.html").read_text().replace(CSV_URL, composite).replace(MPI_URL, mpi)
+    respx.get(DOWNLOADS_URL).mock(return_value=httpx.Response(200, text=page))
+    respx.get(composite).mock(return_value=httpx.Response(
+        200, content=csv if csv is not None else (FX / "composite.csv").read_bytes()))
+    respx.get(mpi).mock(return_value=mpi_response or httpx.Response(200, content=_mpi_bytes()))
+
+
+@pytest.fixture
+def hdr(db_session, session_factory):
+    from app.models import Source
+    db_session.add(Source(slug="undp-hdr", name="UNDP HDR", area="social", access="url"))
+    db_session.flush()
+    return session_factory
+
+
+def _mpi_changes(db_session):
+    from sqlalchemy import func, select
+    from app.models import Change
+    return db_session.scalar(select(func.count()).select_from(Change)
+                             .where(Change.dataset == "HDR-MPI"))
+
+
+@respx.mock
+def test_pipeline_mpi_404_in_a_release_then_recovery(hdr, db_session):
+    from app.core import pipeline
+    _serve()
+    assert pipeline.run_source(hdr, "undp-hdr").status == "baseline"
+    # a new composite edition while the MPI file answers 404
+    respx.reset()
+    _serve(composite=CSV26_URL, mpi_response=httpx.Response(404))
+    run = pipeline.run_source(hdr, "undp-hdr")
+    assert run.status == "baseline" and run.removed == 0
+    assert "new release HDR26 composite indices" in run.error
+    assert pipeline.is_incomplete(run.error)
+    # recovery: same MPI edition, same values: nothing to report
+    respx.reset()
+    _serve(composite=CSV26_URL)
+    run = pipeline.run_source(hdr, "undp-hdr")
+    assert run.status == "no_change" and _mpi_changes(db_session) == 0, run.error
+    # a real MPI change within the same edition still alerts
+    respx.reset()
+    _serve(composite=CSV26_URL, mpi_response=httpx.Response(200, content=_mpi_bytes(1.5)))
+    run = pipeline.run_source(hdr, "undp-hdr")
+    assert run.status in ("ok", "suspect_pending") and run.altered > 0
+
+
+@respx.mock
+def test_pipeline_new_mpi_edition_is_a_silent_baseline_for_mpi_only(hdr, db_session):
+    from app.core import pipeline
+    _serve(mpi=MPI25_URL)
+    pipeline.run_source(hdr, "undp-hdr")
+    respx.reset()
+    _serve(mpi=MPI_URL, mpi_response=httpx.Response(200, content=_mpi_bytes(1.5)))
+    run = pipeline.run_source(hdr, "undp-hdr")
+    assert run.status == "no_change" and run.altered == 0, run.error
+    assert _mpi_changes(db_session) == 0
+    assert run.error is None  # not a composite release
+
+
+@respx.mock
+def test_pipeline_mpi_first_seen_after_a_run_without_mpi_rows_is_silent(hdr, db_session):
+    from app.core import pipeline
+    _serve(mpi_response=httpx.Response(404))
+    pipeline.run_source(hdr, "undp-hdr")
+    respx.reset()
+    _serve()
+    run = pipeline.run_source(hdr, "undp-hdr")
+    assert run.status == "no_change" and run.added == 0, run.error
+    assert _mpi_changes(db_session) == 0
