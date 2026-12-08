@@ -1,6 +1,6 @@
 # Claude KPI Assistant: Design
 
-Date: 2026-12-08. Status: draft for the owner's approval.
+Date: 2026-12-08. Status: approved by the owner on 2026-12-08.
 
 ## Intent
 
@@ -192,7 +192,7 @@ These were raised by the builder check. Each is the builder's call unless it is 
    - A price table for the supported models lives in code, with input, output and search prices per unit.
    - The estimate before Start is rows × a per-row average, from recorded usage once there is some history, and a fixed starting assumption before that.
    - Each batch's budget is 2 × its estimate, shown at Start.
-   - **The default monthly cap is the owner's call (see Open question).** The cap applies to batches and to Ask Claude together, and Start is refused once it is reached.
+   - **The default monthly cap is $20 (the owner's call).** The cap applies to batches and to Ask Claude together, and Start is refused once it is reached.
 7. **Lifecycle.**
    - The worker polls for queued batches, the same way it polls for queued runs.
    - One batch runs at a time. Rows run sequentially with up to 2 in parallel, and the existing per-host limit still applies to tests.
@@ -206,9 +206,9 @@ These were raised by the builder check. Each is the builder's call unless it is 
    - More than 200 rows is refused before Start with "split into batches of 200". Rows are never truncated.
 10. **Ask Claude** is counted in usage and the monthly cap. Its `where` field is a fixed list: `keys`, `series_editor`, `schedule`, `enable_toggle`, `custom_kpi`, `run_detail`, `none`. The panel renders each value as a link to that control.
 
-## Open question for the owner
+## Monthly spend cap (owner, 2026-12-08)
 
-- **Monthly spend cap:** the default cap on Claude spend per month. Proposed: $20, editable on the card, with 0 meaning no cap.
+- The default monthly cap is $20. It is editable on the card, and 0 means no cap.
 
 ## Decided by the owner
 
