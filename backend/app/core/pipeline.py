@@ -89,7 +89,10 @@ _URL = re.compile(r"https?://\S+")
 
 
 def _safe_error(e: Exception) -> str:
-    """Error text for storage: URLs (which may embed secrets) redacted, truncated."""
+    """Error text for storage: URLs (which may embed secrets) redacted, truncated. An HTTP
+    status error is reduced to its type and status code: its text quotes the request URL."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"{type(e).__name__} (HTTP {e.response.status_code})"
     msg = _URL.sub("<url>", f"{type(e).__name__}: {e}")
     return msg[:2000]
 

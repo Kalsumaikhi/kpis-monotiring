@@ -346,3 +346,27 @@ def test_download_client_sends_project_user_agent(env, monkeypatch):
     monkeypatch.setattr(conn, "download", download)
     pipeline.run_source(sf, "fake")
     assert seen == ["KPI-Monitor/1.0", "Own/2"]
+
+
+def test_http_status_error_is_reduced_to_type_and_status(env, db_session):
+    import httpx
+
+    src, conn, sf = env
+
+    def failing(client, dest):
+        req = httpx.Request("GET", "https://data.example.org/path/SECRET?api_key=K")
+        httpx.Response(503, request=req).raise_for_status()
+
+    conn.download = failing
+    run = pipeline.run_source(sf, "fake")
+    assert run.error == "HTTPStatusError (HTTP 503)"
+
+    n = RecordingNotifier()
+    def notify(*a, **k):
+        req = httpx.Request("POST", "hooks.example.com/hooks/SECRET")  # no scheme: not a <url>
+        httpx.Response(404, request=req).raise_for_status()
+    n.notify_run = notify
+    conn.download = FakeConnector().download
+    conn.rows = [raw("AT", "2020", 1)]
+    run = pipeline.run_source(sf, "fake", notifier=n)
+    assert run.notify_error == "HTTPStatusError (HTTP 404)"
