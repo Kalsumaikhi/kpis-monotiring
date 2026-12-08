@@ -133,6 +133,13 @@ class SipriArmsTransfers:
     raw_suffix = ".zip"
 
     def download(self, client: httpx.Client, dest: Path) -> None:
+        try:
+            self._download(client, dest)
+        except httpx.TransportError as e:  # its text can carry the URL
+            raise RuntimeError(f"SIPRI arms transfers request failed ({type(e).__name__})") \
+                from None
+
+    def _download(self, client: httpx.Client, dest: Path) -> None:
         r = client.get(f"{API}/trades/getMaxYear", timeout=TIMEOUT)
         r.raise_for_status()
         text = r.text.strip()

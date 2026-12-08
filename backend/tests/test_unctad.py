@@ -302,3 +302,42 @@ def test_pipeline_incomplete_run_removes_nothing(piped, db_session):
     assert "incomplete: 1 of 2 series failed" in (run.error or "")
     assert run.removed == 0
     assert db_session.scalar(count) == 36
+
+
+# --- review wave: 429 stops the run's later reports; download size cap -----------------------
+
+@respx.mock
+def test_rate_limit_stops_the_remaining_reports(tmp_path):
+    _mock(GDP)
+    respx.get(f"{API}/bulkdownload/{GDP}/US_GDPTotal").mock(return_value=httpx.Response(429))
+    trade = respx.get(f"{API}/api/reportMetadata/{TRADE}/bulkDownloadFiles").mock(
+        return_value=httpx.Response(200, json=[]))
+    _mock(LSCI, "gdp.csv")
+    with pytest.raises(curated.AllSeriesFailed):
+        _run(tmp_path, [GDP, TRADE, LSCI])
+    assert not trade.called
+
+
+@respx.mock
+def test_rate_limit_marks_later_reports_skipped(tmp_path):
+    _mock(GDP, "gdp.csv")
+    _mock(TRADE)
+    respx.get(f"{API}/bulkdownload/{TRADE}/US_TradeMerchTotal").mock(
+        return_value=httpx.Response(429))
+    lsci = respx.get(f"{API}/api/reportMetadata/{LSCI}/bulkDownloadFiles").mock(
+        return_value=httpx.Response(200, json=[]))
+    _raw, res = _run(tmp_path, [GDP, TRADE, LSCI])
+    assert not lsci.called
+    assert f"{TRADE} (HTTP 429)" in res.warnings[0]
+    assert f"{LSCI} (rate limited (skipped))" in res.warnings[0]
+
+
+@respx.mock
+def test_download_size_cap(tmp_path, monkeypatch):
+    from app.connectors import unctad
+
+    _mock(GDP, "gdp.csv")
+    _mock(TRADE, "trade.csv")
+    monkeypatch.setattr(unctad, "MAX_DOWNLOAD", 300)
+    with pytest.raises(curated.AllSeriesFailed, match="download larger than"):
+        _run(tmp_path, [GDP, TRADE])

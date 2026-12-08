@@ -35,6 +35,9 @@ Verified 2026-12-02 (live requests):
   Drupal admin and search paths, and unctadstat-api.unctad.org serves bulk files to anyone.
 - Update cadence: per report (publication dates in 2026 range from March to November);
   checked weekly by default (default_cron): a full check is about 3.1M values.
+- Politeness: on the first 429 the check stops asking: that report fails as "HTTP 429" and
+  every later one as "rate limited (skipped)" (an incomplete run), as for OECD. Each bulk
+  file is capped at MAX_DOWNLOAD (500 MB); a bigger one fails its report.
 
 Series id (user-editable) = UNCTADstat report name, e.g. ``US.GDPTotal``.
 Rows: dataset = report, indicator = ``<report>|<measure column>``, dims = the other code
@@ -69,6 +72,8 @@ _REPORT = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,99}")
 _BLOB = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,199}")
 _CHUNK = 1 << 20
 ECONOMY = "Economy"
+MAX_DOWNLOAD = 500 << 20  # bytes per bulk 7z file (the largest default is a few MB)
+RATE_LIMITED = "rate limited (skipped)"
 MAX_UNPACKED = 2 << 30  # bytes per decompressed bulk file (largest default: about 150 MB)
 
 DEFAULT_SERIES: tuple[str, ...] = (
@@ -116,8 +121,12 @@ def _download_file(client: httpx.Client, url: str, part: Path) -> str | None:
         with client.stream("GET", url, headers=HEADERS, follow_redirects=True) as resp:
             if resp.status_code != 200:
                 return f"HTTP {resp.status_code}"
+            size = 0
             with open(part, "wb") as f:
                 for chunk in resp.iter_bytes(_CHUNK):
+                    size += len(chunk)
+                    if size > MAX_DOWNLOAD:
+                        return f"download larger than {MAX_DOWNLOAD // 2**20} MB"
                     f.write(chunk)
     except httpx.HTTPError as e:
         return type(e).__name__
@@ -231,10 +240,15 @@ class Unctad:
         part = dest.with_name(dest.name + ".part")
         try:
             with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as z:
+                limited = False
                 for i, s in enumerate(series):
+                    if limited:  # one 429: don't keep hitting a source that is blocking us
+                        failed[s] = RATE_LIMITED
+                        continue
                     if i and self.delay:
                         time.sleep(self.delay)
                     reason, info = self._fetch(client, s, i, part, z)
+                    limited = reason == "HTTP 429"
                     if reason:
                         failed[s] = reason
                     else:

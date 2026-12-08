@@ -207,12 +207,13 @@ class Owid:
 
     def _y_variables(self, client: httpx.Client, slug: str) -> set[int] | None:
         """The chart's y variable ids from its config, or None (keep every column) when the
-        chart has no config (404, multi-dimensional charts) or it can't be read."""
+        chart has no config (404, multi-dimensional charts) or its config has no usable y
+        dimensions. An HTML or non-JSON answer is an error page: the chart fails."""
         try:
             config = self._json(client, self._url(slug, "config.json"), None,
                                 not_found="no config")
         except _SeriesFailed as e:
-            if str(e) == "no config" or str(e).startswith(("HTML page", "not JSON", "not a")):
+            if str(e) == "no config":
                 return None
             raise
         dims = config.get("dimensions")

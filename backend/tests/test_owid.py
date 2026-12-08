@@ -412,13 +412,26 @@ def test_config_y_dimensions_drop_scatter_companions_before_licence_lookups(owid
 
 
 @respx.mock
-@pytest.mark.parametrize("config", [None, httpx.Response(200, text="<html>x</html>"),
-                                    httpx.Response(200, json={"dimensions": "?"})])
+@pytest.mark.parametrize("config", [None, httpx.Response(200, json={"dimensions": "?"})])
 def test_config_missing_or_unreadable_keeps_all_columns(owid, tmp_path, config):
     _mock_chart(POVERTY, config=config)
     res = owid.parse(_fetch(owid, tmp_path, [POVERTY]))
     assert res.complete is True
     assert len({r.indicator for r in res.rows}) == 2  # headcount and population
+
+
+@respx.mock
+@pytest.mark.parametrize("config, reason", [
+    (httpx.Response(200, text="<html>x</html>"), "HTML page, not JSON"),
+    (httpx.Response(200, text="not json at all"), "not JSON")])
+def test_config_html_or_not_json_fails_the_chart(owid, tmp_path, config, reason):
+    """Only a 404 means "no config, keep every column": an HTML or broken answer is an
+    error page, so the chart fails (incomplete run) rather than tracking stray columns."""
+    _mock_chart(POVERTY, config=config)
+    _mock_chart(GDP)
+    res = owid.parse(_fetch(owid, tmp_path, [POVERTY, GDP]))
+    assert res.complete is False
+    assert f"{POVERTY} ({reason})" in res.warnings[0]
 
 
 # --- retries ---------------------------------------------------------------------------------

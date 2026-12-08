@@ -279,3 +279,18 @@ def test_mpi_404_is_incomplete_not_failed(tmp_path):
     assert res.warnings == ["MPI table download failed (HTTP 404); MPI rows kept as they are"]
     assert {r.dataset for r in res.rows} == {"HDR"}
     assert res.vintage == "HDR25 composite indices; gMPI 2026"  # stable: no false new release
+
+
+@respx.mock
+def test_download_size_cap(tmp_path, monkeypatch):
+    from app.connectors import undp_hdr
+
+    respx.get(DOWNLOADS_URL).mock(return_value=httpx.Response(
+        200, text=(FX / "downloads.html").read_text()))
+    respx.get(CSV_URL).mock(return_value=httpx.Response(
+        200, content=(FX / "composite.csv").read_bytes()))
+    monkeypatch.setattr(undp_hdr, "MAX_FILE", 1000)
+    with pytest.raises(RuntimeError, match=r"^HDR download is larger than"):
+        with httpx.Client() as client:
+            UndpHdr().download(client, tmp_path / "raw.zip")
+    assert not (tmp_path / "raw.zip").exists()

@@ -165,3 +165,16 @@ def test_indicator_descriptions_explain_zero_tiv():
     from app.connectors.sipri_at import INDICATORS
 
     assert all("0 means less than 0.5" in i.description for i in INDICATORS)
+
+
+@respx.mock
+def test_transport_error_reports_only_its_type(tmp_path):
+    import httpx
+    from app.connectors.sipri_at import SipriArmsTransfers
+
+    respx.get(f"{API}/trades/getMaxYear").mock(
+        side_effect=httpx.ConnectError("connect to https://atbackend.sipri.org/x failed"))
+    with pytest.raises(RuntimeError) as e:
+        with httpx.Client() as client:
+            SipriArmsTransfers().download(client, tmp_path / "raw.zip")
+    assert str(e.value) == "SIPRI arms transfers request failed (ConnectError)"

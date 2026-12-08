@@ -41,6 +41,7 @@ rows are kept, nothing removed) and the composite data still goes in.
 Download: links are read from every href on the downloads page (HTML-unescaped, either quote
 type); of several matching links the latest edition wins (highest numbers in the file name).
 Redirects are followed by hand and every hop must stay https on hdr.undp.org.
+Each file is capped at MAX_FILE (100 MB) and the page at MAX_PAGE (5 MB); more fails the run.
 vintage = the editions in the file names ("HDR26 composite indices; gMPI 2026"); each edition
 restates the back series, so baseline_on_new_vintage stores the first run of a new edition as
 a silent baseline. A 404 for the MPI file keeps its name, so it does not change the vintage.
@@ -72,6 +73,8 @@ _HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.I)
 _COMPOSITE_LINK = re.compile(r"_Composite_indices_complete_time_series\.csv$")
 _MPI_LINK = re.compile(r"gMPI_Table1and2\.xlsx$")
 MAX_REDIRECTS = 5
+MAX_FILE = 100 << 20  # bytes per downloaded file (the composite CSV is about 2 MB)
+MAX_PAGE = 5 << 20  # the downloads page is well under 100 KB
 # Single-year rank and group columns (hdi_rank_2023, gdi_group_2023, ...): the year moves on
 # with each edition, so they are stored under this fixed period instead.
 LATEST = "latest"
@@ -253,8 +256,13 @@ class UndpHdr:
     @staticmethod
     def _get_text(client: httpx.Client, url: str) -> str:
         resp = _send(client, url)
+        buf = bytearray()
         try:
-            return resp.read().decode(resp.encoding or "utf-8", errors="replace")
+            for chunk in resp.iter_bytes(1 << 16):
+                buf += chunk
+                if len(buf) > MAX_PAGE:
+                    raise RuntimeError(f"HDR downloads page is larger than {MAX_PAGE // 2**20} MB")
+            return buf.decode(resp.encoding or "utf-8", errors="replace")
         except httpx.HTTPError as e:
             raise RuntimeError(f"HDR request failed ({type(e).__name__})") from None
         finally:
@@ -263,9 +271,13 @@ class UndpHdr:
     @staticmethod
     def _stream(client: httpx.Client, url: str, dest: Path) -> None:
         resp = _send(client, url)
+        size = 0
         try:
             with open(dest, "wb") as f:
                 for chunk in resp.iter_bytes(1 << 20):
+                    size += len(chunk)
+                    if size > MAX_FILE:
+                        raise RuntimeError(f"HDR download is larger than {MAX_FILE // 2**20} MB")
                     f.write(chunk)
         except httpx.HTTPError as e:
             raise RuntimeError(f"HDR request failed ({type(e).__name__})") from None
