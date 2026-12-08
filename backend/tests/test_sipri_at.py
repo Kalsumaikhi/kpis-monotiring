@@ -158,3 +158,9 @@ def test_download_http_error_raises(tmp_path):
     respx.get(f"{API}/trades/getMaxYear").mock(return_value=httpx.Response(503))
     with httpx.Client() as client, pytest.raises(httpx.HTTPStatusError):
         SipriArmsTransfers().download(client, tmp_path / "raw.zip")
+
+
+def test_indicator_descriptions_explain_zero_tiv():
+    from app.connectors.sipri_at import INDICATORS
+
+    assert all("0 means less than 0.5" in i.description for i in INDICATORS)

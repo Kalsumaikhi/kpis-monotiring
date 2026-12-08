@@ -37,6 +37,9 @@ Verified 2026-11-26/28 against the live site:
   non-commercial in nature and in line with SIPRI's fair-use policy." Attribution: 'Information
   from the Stockholm International Peace Research Institute (SIPRI) Arms Transfers Database,
   https://www.sipri.org/databases/armstransfers'.
+- Fair use: every run copies the whole data set, well over the 10 per cent fair-use allowance,
+  so running this source needs the user's own SIPRI licence or SIPRI's permission (the user
+  provides licences, decision of 2026-11-26; see README "Data and licensing").
 - Updated once a year (data to the most recent full calendar year); each release replaces all
   earlier data, so past years can be revised.
 
@@ -44,7 +47,9 @@ Design choices:
 - Indicators tiv_imports and tiv_exports, unit "SIPRI TIV (millions)", one row per country per
   year; the range-sum and percentage columns are not imported. dataset = "SIPRI-AT".
 - Country = the name as written (no ISO3 in the source); the total row is stored as "World".
-  "0 " is stored as 0; an empty cell gives no row.
+  "0 " is stored as 0; an empty cell gives no row. A stored TIV of 0 therefore means "less
+  than 0.5 million TIV" (deliveries of 0 to 0.5), not "no deliveries"; the indicator
+  descriptions say so.
 - Raw file: a zip with imports.csv and exports.csv, the decoded CSVs exactly as served. Each API
   response is streamed to a .part file first, then decoded.
 - Any format surprise raises ValueError (a failed run, never a run that reads as removals): an
@@ -81,9 +86,11 @@ MEMBERS = {
 }
 INDICATORS = [
     IndicatorMeta(code="tiv_imports", name="Arms imports (SIPRI TIV)", unit=UNIT,
-                  description="Volume of deliveries of major arms received, in millions of SIPRI TIV"),
+                  description="Volume of deliveries of major arms received, in millions of SIPRI TIV; "
+                              "0 means less than 0.5 million"),
     IndicatorMeta(code="tiv_exports", name="Arms exports (SIPRI TIV)", unit=UNIT,
-                  description="Volume of deliveries of major arms supplied, in millions of SIPRI TIV"),
+                  description="Volume of deliveries of major arms supplied, in millions of SIPRI TIV; "
+                              "0 means less than 0.5 million"),
 ]
 
 
