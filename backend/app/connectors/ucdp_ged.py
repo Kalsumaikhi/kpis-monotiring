@@ -28,7 +28,8 @@ Design choices:
   /api/sources/ucdp-ged, or the Settings field) names another, matching VERSION_PATTERN. After
   the pages, one request asks for <major+1>.1?pagesize=1; a 200 with events records a warning
   that the newer release exists (never a switch, never an incomplete run). Any other answer
-  (a 401/403 included: the request is marked kpi_key_reject_exempt) only skips the check.
+  (a 401/403 included: the request is marked kpi_key_reject_exempt, and a redirect, which is
+  not followed) only skips the check.
 - Every page failure fails the run, with no partial result: an HTTP error, a non-JSON body,
   missing fields, an empty page, page 1's NextPageUrl not pointing at page 2 (numbering), a
   TotalPages other than ceil(TotalCount / page size) (a server-side page-size cap: caught
@@ -186,6 +187,7 @@ class UcdpGed:
             # here (e.g. for a release that doesn't exist yet) only skips the check.
             with client.stream("GET", BASE + nxt, params={"pagesize": 1}, timeout=60,
                                headers={"User-Agent": USER_AGENT},
+                               follow_redirects=False,
                                extensions={"kpi_key_reject_exempt": True}) as resp:
                 if resp.status_code != 200:
                     return None

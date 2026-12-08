@@ -753,3 +753,19 @@ def test_ucdp_data_page_401_still_rejects_the_key(db_session, session_factory):
     _mock_ucdp(fail_page=2, status=401, probe=401)
     run = pipeline.run_source(session_factory, "ucdp-ged")
     assert run.status == "failed" and run.error == "key rejected (HTTP 401)"
+
+
+# --- final wave: the version probe does not follow redirects --------------------------------------
+
+@respx.mock
+def test_ucdp_probe_does_not_follow_redirects(tmp_path):
+    _mock_ucdp()
+    respx.get(PROBE_URL).mock(return_value=httpx.Response(
+        302, headers={"location": "https://elsewhere.example.com/x"}))
+    other = respx.get("https://elsewhere.example.com/x").mock(return_value=httpx.Response(
+        200, json={"TotalCount": 5, "Result": []}))
+    dest = tmp_path / "raw.jsonl.gz"
+    with httpx.Client(follow_redirects=True) as client:
+        UcdpGed().download(client, dest)
+    assert not other.called
+    assert UcdpGed().parse(dest).warnings == []
