@@ -1,19 +1,25 @@
-"""Claude assistant API: settings (GET/PUT /api/assistant). Never returns the key's secret."""
+"""Claude assistant API: settings (GET/PUT /api/assistant) and Ask Claude on a source
+(POST /api/sources/{slug}/advice). Never returns the key's secret."""
 
 from __future__ import annotations
 
+import logging
 import math
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_session
+from app.assist import advisor
 from app.assist import client as aclient
-from app.models import Credential
+from app.assist.matcher import KeyRejected
+from app.models import Credential, Source
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 MAX_CAP_USD = 1_000_000
 MIN_CAP_USD = 0.01  # a smaller non-zero cap would be stored as 0, which means no cap
@@ -76,3 +82,56 @@ def put_assistant(body: AssistantPut, session: Session = Depends(get_session)):
         s.monthly_cap_usd = Decimal(str(round(data["monthly_cap_usd"], 2)))
     session.commit()
     return _json(session)
+
+
+NOT_READY = {
+    "no_key": "no Claude key chosen: pick one on the Claude assistant card",
+    "key_missing": "Claude key missing",
+    "bad_key_kind": aclient.BAD_KEY_MSG,
+}
+
+
+@router.post("/sources/{slug}/advice")
+def source_advice(slug: str, session: Session = Depends(get_session)):
+    """Ask Claude to review one source. 404 unknown slug, 422 not ready or key rejected,
+    402 monthly cap reached, 429 within 60 s of the last call for the slug, 502/503 when
+    Claude fails. The advice is returned, not stored."""
+    try:
+        if session.scalar(select(Source.id).where(Source.slug == slug)) is None:
+            raise HTTPException(404, "source not found")
+        reason = aclient.key_problem(session)
+        left = aclient.cap_left(session)
+        session.commit()  # keeps the settings row if this read created it
+        if reason:
+            raise HTTPException(422, NOT_READY.get(reason, reason))
+        if left is not None and left <= 0:
+            raise HTTPException(402, "monthly cap reached")
+        wait = advisor.claim(session, slug)
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001 - setup failure: a clean message, not a bare 500
+        session.rollback()
+        log.warning("advice setup for %s failed: %s", slug, type(e).__name__)
+        raise HTTPException(503, f"unexpected error ({type(e).__name__}), try again") from None
+    if wait:
+        raise HTTPException(429, f"try again in {wait} s", headers={"Retry-After": str(wait)})
+    billed = False
+    try:
+        client = aclient.client_factory(session)
+        out = advisor.advise(session, slug, client)
+        billed = True
+        return out
+    except aclient.AssistUnavailable as e:
+        raise HTTPException(422, NOT_READY.get(e.reason, e.reason)) from None
+    except KeyRejected:
+        raise HTTPException(422, "Claude key rejected") from None
+    except advisor.AdviceError as e:
+        billed = e.billed
+        raise HTTPException(e.status, e.message) from None
+    except Exception as e:  # noqa: BLE001 - settings, scrubber, context: never a bare 500
+        session.rollback()
+        log.warning("advice for %s failed: %s", slug, type(e).__name__)
+        raise HTTPException(503, f"unexpected error ({type(e).__name__}), try again") from None
+    finally:
+        if not billed:
+            advisor.release(slug)
