@@ -31,6 +31,12 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
 }
 SEARCH_PRICE = 0.01  # USD per web search request
+# Prompt caching, as multiples of the input price: reads (0.05x on Opus 5.5 and Sonnet 5.5,
+# 0.1x elsewhere), 5-minute writes 1.25x, 1-hour writes 2x.
+CACHE_READ_FACTOR: dict[str, float] = {"claude-opus-5-5": 0.05, "claude-sonnet-5-5": 0.05}
+DEFAULT_CACHE_READ_FACTOR = 0.1
+CACHE_WRITE_FACTOR = 1.25
+CACHE_WRITE_1H_FACTOR = 2.0
 MODELS = tuple(PRICES)
 DEFAULT_MODEL = "claude-opus-5-5"
 
@@ -95,11 +101,22 @@ def make_client(session: Session) -> anthropic.Anthropic:
 client_factory = make_client  # tests monkeypatch this
 
 
-def cost(model: str, input_tokens: int, output_tokens: int, searches: int = 0) -> float:
-    """Estimated USD cost. An unknown model (e.g. a server-side fallback) is priced at the
-    highest listed rates, so the cap errs on the safe side."""
-    pin, pout = PRICES.get(model) or max(PRICES.values())
-    return (input_tokens * pin + output_tokens * pout) / 1_000_000 + searches * SEARCH_PRICE
+def cost(model: str, input_tokens: int, output_tokens: int, searches: int = 0, *,
+         cache_read: int = 0, cache_write: int = 0, cache_write_1h: int = 0) -> float:
+    """Estimated USD cost. `input_tokens` are the uncached input tokens; cache reads are
+    priced at CACHE_READ_FACTOR (per model) of the input price, 5-minute cache writes at
+    CACHE_WRITE_FACTOR and 1-hour writes at CACHE_WRITE_1H_FACTOR. An unknown model (e.g. a
+    server-side fallback) is priced at the highest listed rates, so the cap errs on the safe
+    side."""
+    known = model in PRICES
+    pin, pout = PRICES[model] if known else max(PRICES.values())
+    read = CACHE_READ_FACTOR.get(model, DEFAULT_CACHE_READ_FACTOR) if known \
+        else max(p[0] * CACHE_READ_FACTOR.get(m, DEFAULT_CACHE_READ_FACTOR)
+                 for m, p in PRICES.items()) / pin
+    tokens_usd = (input_tokens * pin + output_tokens * pout + cache_read * pin * read
+                  + cache_write * pin * CACHE_WRITE_FACTOR
+                  + cache_write_1h * pin * CACHE_WRITE_1H_FACTOR)
+    return tokens_usd / 1_000_000 + searches * SEARCH_PRICE
 
 
 def _month_start(now: datetime | None) -> datetime:
@@ -123,13 +140,20 @@ def _int(obj, name: str) -> int:
 def record_usage(session: Session, kind: str, model: str, usage, subject: str | None = None) -> float:
     """Add one response's `usage` to the ledger (flushed, not committed) and return its cost.
 
-    Cache writes and reads, if any, are counted as input tokens at the input price (an upper
-    bound). Web searches come from usage.server_tool_use.web_search_requests when present."""
-    input_tokens = (_int(usage, "input_tokens") + _int(usage, "cache_creation_input_tokens")
-                    + _int(usage, "cache_read_input_tokens"))
+    The ledger's input_tokens counts every input token (uncached, cache reads and cache
+    writes); the cost prices each at its own rate (see cost). Cache writes are split by TTL
+    from usage.cache_creation when present, else priced as 5-minute writes. Web searches
+    come from usage.server_tool_use.web_search_requests when present."""
+    uncached = _int(usage, "input_tokens")
+    read = _int(usage, "cache_read_input_tokens")
+    written = _int(usage, "cache_creation_input_tokens")
+    written_1h = min(written, _int(getattr(usage, "cache_creation", None),
+                                   "ephemeral_1h_input_tokens"))
     output_tokens = _int(usage, "output_tokens")
     searches = _int(getattr(usage, "server_tool_use", None), "web_search_requests")
-    c = cost(model, input_tokens, output_tokens, searches)
+    c = cost(model, uncached, output_tokens, searches, cache_read=read,
+             cache_write=written - written_1h, cache_write_1h=written_1h)
+    input_tokens = uncached + read + written
     session.add(AssistUsage(kind=kind, model=model, subject=subject, cost_usd=Decimal(str(round(c, 6))),
                             input_tokens=input_tokens, output_tokens=output_tokens))
     session.flush()

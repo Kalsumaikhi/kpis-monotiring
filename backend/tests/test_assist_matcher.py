@@ -185,7 +185,7 @@ def test_internal_url_proposal_is_not_ready(db_session, session_factory, row):
         propose(kind="custom", url="http://127.0.0.1/x", page_kind="page"),
     ])
     assert r.status == "attention"
-    assert r.test["status"] != "ok" and r.test["error"]
+    assert r.test["status"] != "ok" and r.test["error"] == "destination not allowed"
 
 
 CAP_SCRIPT = [msg(tool_use("list_sources", {}, id=f"t{i}")) for i in range(13)]
@@ -202,6 +202,9 @@ def test_no_proposal_marks_row_error(db_session, session_factory, row, script, e
     assert r.status == "error" and r.error == error
     assert r.proposal is None
     assert len(client.messages.calls) <= matcher.MAX_TOOL_CALLS + 1
+    if error.endswith("cap reached)"):
+        nudge = client.messages.calls[-1]["messages"][-1]["content"][-1]
+        assert nudge == {"type": "text", "text": matcher.prompts.CAP_REACHED}
 
 
 def test_excerpt_is_trimmed_and_scrubbed(db_session, session_factory, row, monkeypatch):
@@ -331,7 +334,9 @@ def test_request_shape(db_session, session_factory, row):
     assert call["tool_choice"] == {"type": "auto"}
     for banned in ("temperature", "budget_tokens", "top_p", "top_k"):
         assert banned not in call
-    assert call["system"] == matcher.prompts.SYSTEM
+    assert call["system"] == [{"type": "text", "text": matcher.prompts.SYSTEM,
+                               "cache_control": {"type": "ephemeral"}}]
+    assert call["cache_control"] == {"type": "ephemeral"}  # automatic, for the history
     tools = {t["name"]: t for t in call["tools"]}
     assert set(tools) == {"list_sources", "search_catalogue", "check_series", "test_link",
                           "propose", "web_search"}
@@ -443,19 +448,149 @@ def test_batch_cost_accumulates_numeric(db_session, session_factory, row):
     assert isinstance(b.cost_usd, Decimal) and b.cost_usd > 0
 
 
-def test_web_search_refused_runs_without_it(db_session, session_factory, row):
+def bad_request(message, type_="invalid_request_error"):
     req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
-    refused = anthropic.BadRequestError(
-        "bad", response=httpx.Response(400, request=req),
-        body={"type": "error", "error": {"type": "invalid_request_error",
-                                         "message": "web_search is not enabled"}})
+    return anthropic.BadRequestError(
+        message, response=httpx.Response(400, request=req),
+        body={"type": "error", "error": {"type": type_, "message": message}})
+
+
+@pytest.mark.parametrize("message", [
+    "tools.5: Web search is not enabled for this organization. Enable it in Console settings.",
+    "tools.5.type: web_search_20260318 is not available for your organization",
+])
+def test_web_search_refused_runs_without_it(db_session, session_factory, row, message):
     cache = {}
-    client, _, r = run(session_factory, db_session, row, [refused, propose()], cache=cache)
+    client, _, r = run(session_factory, db_session, row, [bad_request(message), propose()],
+                       cache=cache)
     names = [{t["name"] for t in c["tools"]} for c in client.messages.calls]
     assert "web_search" in names[0] and "web_search" not in names[1]
     assert cache[matcher.WEB_SEARCH_OFF] is True and r.status == "not_found"
 
 
+@pytest.mark.parametrize("err", [
+    bad_request("messages.0.content: text content blocks must be non-empty"),
+    bad_request("web search quota exceeded", type_="rate_limit_error"),
+], ids=["unrelated", "not_invalid_request"])
+def test_unrelated_bad_request_does_not_drop_web_search(db_session, session_factory, row, err):
+    cache = {}
+    client, _, r = run(session_factory, db_session, row, [err, propose()], cache=cache)
+    assert len(client.messages.calls) == 1 and matcher.WEB_SEARCH_OFF not in cache
+    assert r.status == "error" and r.error == "Claude API error (BadRequestError, HTTP 400)"
+
+
 def test_other_bad_request_is_row_error(db_session, session_factory, row):
     _, _, r = run(session_factory, db_session, row, [api_error(anthropic.BadRequestError, 400)])
     assert r.status == "error" and r.error == "Claude API error (BadRequestError, HTTP 400)"
+
+
+def test_requires_key_connector_downgrades_even_if_claude_says_no(
+        db_session, session_factory, row, monkeypatch):
+    monkeypatch.setattr(catalogue, "check_series", ok_check)  # fred has no key set here
+    _, _, r = run(session_factory, db_session, row, [
+        propose(kind="builtin", source_slug="fred", series_id="CPIAUCSL", needs_key=False),
+    ])
+    assert r.status == "attention" and r.test["attention"] == ["needs key"]
+
+
+# --- spend limits inside a row ----------------------------------------------------
+
+def last_text(call):
+    return call["messages"][-1]["content"][-1]
+
+
+def test_row_spend_cap_nudges_then_accepts_proposal(db_session, session_factory, row,
+                                                     monkeypatch):
+    monkeypatch.setattr(catalogue, "list_sources", lambda s: {"builtin": [], "custom": []})
+    big = usage(0, 120_000)  # 120k output tokens on Opus 5.5 = $2.40 > ROW_MAX_USD
+    client, spent, r = run(session_factory, db_session, row, [
+        msg(tool_use("list_sources", {}), u=big), propose(),
+    ])
+    assert spent >= matcher.ROW_MAX_USD
+    assert last_text(client.messages.calls[1]) == {"type": "text",
+                                                   "text": matcher.prompts.CAP_REACHED}
+    assert r.status == "not_found"
+
+
+def test_row_spend_cap_ends_row_when_no_proposal(db_session, session_factory, row,
+                                                  monkeypatch):
+    monkeypatch.setattr(catalogue, "list_sources", lambda s: {"builtin": [], "custom": []})
+    client, _, r = run(session_factory, db_session, row, [
+        msg(tool_use("list_sources", {}, id="a"), u=usage(0, 120_000)),
+        msg(tool_use("list_sources", {}, id="b")),
+    ])
+    assert len(client.messages.calls) == 2
+    assert r.status == "error" and r.error == "no proposal (budget reached)"
+
+
+def test_batch_budget_stops_row(db_session, session_factory, row, monkeypatch):
+    monkeypatch.setattr(catalogue, "list_sources", lambda s: {"builtin": [], "custom": []})
+    db_session.get(AssistBatch, row.batch_id).budget_usd = Decimal("0.005")
+    db_session.flush()
+    client, _, r = run(session_factory, db_session, row, [
+        msg(tool_use("list_sources", {}, id="a")),  # $0.008 >= $0.005
+        msg(tool_use("list_sources", {}, id="b")),
+    ])
+    assert last_text(client.messages.calls[1])["text"] == matcher.prompts.CAP_REACHED
+    assert r.status == "error" and r.error == "no proposal (budget reached)"
+
+
+def test_monthly_cap_stops_paused_turn(db_session, session_factory, row):
+    get_settings_row(db_session).monthly_cap_usd = Decimal("0.01")
+    db_session.flush()
+    server = SimpleNamespace(type="server_tool_use", id="s", name="web_search", input={})
+    client, _, r = run(session_factory, db_session, row, [
+        msg(server, stop="pause_turn", u=usage(0, 1000)),  # $0.02 >= the $0.01 cap
+    ])
+    assert len(client.messages.calls) == 1
+    assert r.status == "error" and r.error == "no proposal (budget reached)"
+
+
+def test_one_turn_runs_at_most_the_remaining_tool_calls(db_session, session_factory, row,
+                                                         monkeypatch):
+    ran = []
+    monkeypatch.setattr(catalogue, "list_sources",
+                        lambda s: ran.append(1) or {"builtin": [], "custom": []})
+    many = msg(*[tool_use("list_sources", {}, id=f"t{i}") for i in range(14)])
+    client, _, r = run(session_factory, db_session, row, [many, propose()])
+    assert len(ran) == matcher.MAX_TOOL_CALLS
+    results = tool_results(client.messages.calls[1])
+    assert len(results) == 14  # every tool_use answered, in one message
+    assert [x["content"] for x in results[12:]] == ["tool-call limit reached"] * 2
+    assert all(x["is_error"] for x in results[12:])
+    assert last_text(client.messages.calls[1])["text"] == matcher.prompts.CAP_REACHED
+    assert r.status == "not_found"
+
+
+def test_web_searches_count_toward_the_cap(db_session, session_factory, row, monkeypatch):
+    ran = []
+    monkeypatch.setattr(catalogue, "list_sources",
+                        lambda s: ran.append(1) or {"builtin": [], "custom": []})
+    client, _, _ = run(session_factory, db_session, row, [
+        msg(tool_use("list_sources", {}), u=usage(searches=matcher.MAX_TOOL_CALLS)),
+        propose(),
+    ])
+    assert ran == []
+    (res,) = tool_results(client.messages.calls[1])
+    assert res["is_error"] and res["content"] == "tool-call limit reached"
+
+
+def test_tested_url_is_the_stored_url(db_session, session_factory, row, monkeypatch):
+    seen = []
+    monkeypatch.setattr(matcher, "run_link_test", lambda s, url, kind="auto", sel=None, **k:
+                        seen.append(url) or {"status": "ok", "kind": "api",
+                                             "json_preview": []})
+    url = "https://data.example/v1?apikey=PUBLICDEMO&q=" + "x" * 2010
+    _, _, r = run(session_factory, db_session, row, [propose(kind="custom", url=url)])
+    assert seen == [r.proposal["url"]]
+    assert "apikey=REDACTED" in r.proposal["url"] and len(r.proposal["url"]) > 2000
+
+
+def test_setup_failure_marks_row_error(db_session, session_factory, row, monkeypatch):
+    def boom(session):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(matcher, "build_scrubber", boom)
+    _, spent, r = run(session_factory, db_session, row, [])
+    assert spent == 0.0
+    assert r.status == "error" and r.error == "unexpected error: RuntimeError"

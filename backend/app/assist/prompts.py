@@ -47,8 +47,8 @@ or caveats that matter. Up to 2 alternatives, only when they are real options.
 also when nothing was found.
 """
 
-CAP_REACHED = ("Tool-call limit reached. Do not call any other tool: call `propose` now "
-               "with your best answer, or kind \"none\".")
+CAP_REACHED = ("Limit reached (tool calls or spend for this KPI). Do not call any other "
+               "tool: call `propose` now with your best answer, or kind \"none\".")
 
 
 def user_message(kpi_name: str, source_name: str, notes: str | None) -> str:

@@ -264,3 +264,32 @@ def test_migration_0013_downgrade_and_upgrade(db_session):
         assert db_session.execute(has).scalar() == 0
         mod.upgrade()
         assert db_session.execute(has).scalar() == 4
+
+
+def test_cost_prices_cache_reads_and_writes():
+    # Opus 5.5: input $4/MTok, cache read 0.05x ($0.20), 5-minute write 1.25x ($5), 1h 2x ($8)
+    assert aclient.cost("claude-opus-5-5", 0, 0, cache_read=1_000_000) == pytest.approx(0.20)
+    assert aclient.cost("claude-opus-5-5", 0, 0, cache_write=1_000_000) == pytest.approx(5.0)
+    assert aclient.cost("claude-opus-5-5", 0, 0, cache_write_1h=1_000_000) == pytest.approx(8.0)
+    assert aclient.cost("claude-sonnet-5-5", 0, 0, cache_read=1_000_000) == pytest.approx(0.10)
+    assert aclient.cost("claude-haiku-5-5", 0, 0, cache_read=1_000_000) == pytest.approx(0.01)
+    # an unknown model is priced at the highest rates, cache included
+    assert aclient.cost("x", 0, 0, cache_read=1_000_000) == pytest.approx(0.20)
+
+
+def test_record_usage_prices_cached_tokens(db_session):
+    usage = SimpleNamespace(
+        input_tokens=100_000, output_tokens=10_000, cache_read_input_tokens=1_000_000,
+        cache_creation_input_tokens=200_000,
+        cache_creation=SimpleNamespace(ephemeral_5m_input_tokens=150_000,
+                                       ephemeral_1h_input_tokens=50_000),
+        server_tool_use=None)
+    c = aclient.record_usage(db_session, "batch", "claude-opus-5-5", usage)
+    expected = 0.4 + 0.2 + 0.20 + 0.15 * 5.0 + 0.05 * 8.0
+    assert c == pytest.approx(expected)
+    row = db_session.query(AssistUsage).one()
+    assert row.input_tokens == 1_300_000  # every input token, cached or not
+    # without the TTL breakdown every write is priced as a 5-minute write
+    del usage.cache_creation
+    assert aclient.record_usage(db_session, "batch", "claude-opus-5-5", usage) == pytest.approx(
+        0.4 + 0.2 + 0.20 + 0.2 * 5.0)

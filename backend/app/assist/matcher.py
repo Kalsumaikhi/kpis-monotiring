@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from decimal import Decimal
 
 import anthropic
@@ -29,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from app import credentials as creds
 from app.assist import catalogue, prompts
-from app.assist.client import get_settings_row, record_usage
+from app.assist.client import cap_left, get_settings_row, record_usage
 from app.assist.redact import EXCERPT_LIMIT, Scrubber, build_scrubber
 from app.connectors.registry import CONNECTORS
 from app.connectors.search import words
@@ -38,13 +39,16 @@ from app.models import AssistBatch, AssistRow, Source
 
 log = logging.getLogger(__name__)
 
-MAX_TOOL_CALLS = 12
+MAX_TOOL_CALLS = 12  # client tool calls + web searches + pause_turn resumes, per row
 MAX_TOKENS = 16000
+ROW_MAX_USD = 2.00  # one row's spend; at or above it Claude must propose on its next turn
 BETAS = ["server-side-fallback-2026-07-01"]
 WEB_SEARCH_TOOL = {"type": "web_search_20260318", "name": "web_search", "max_uses": 3}
 NOTES_MAX = 600
 MAX_ALTERNATIVES = 2
 TOOL_RESULT_LIMIT = 6000  # JSON tool results; link excerpts use EXCERPT_LIMIT (2000)
+CACHE = {"type": "ephemeral"}
+TOOL_LIMIT_MSG = "tool-call limit reached"
 # Set in the per-batch cache once the API refuses the web search tool, so later rows of
 # the batch run without it (spec settled point 1).
 WEB_SEARCH_OFF = "web_search_unavailable"
@@ -169,14 +173,19 @@ def _clean(inp, nested: bool = False) -> dict:
     return out
 
 
+UNTRIMMED = frozenset({"url"})  # links are up to 2048 characters (url_problem)
+
+
 def _scrub_obj(obj, scrubber: Scrubber):
-    """Every string in a JSON-like value scrubbed and trimmed to EXCERPT_LIMIT."""
+    """Every string in a JSON-like value scrubbed and trimmed to EXCERPT_LIMIT, except the
+    values of `url` keys, which are scrubbed but kept whole."""
     if isinstance(obj, str):
         return scrubber(obj, EXCERPT_LIMIT)
     if isinstance(obj, list):
         return [_scrub_obj(v, scrubber) for v in obj]
     if isinstance(obj, dict):
-        return {k: _scrub_obj(v, scrubber) for k, v in obj.items()}
+        return {k: scrubber(v) if k in UNTRIMMED and isinstance(v, str)
+                else _scrub_obj(v, scrubber) for k, v in obj.items()}
     return obj
 
 
@@ -344,33 +353,54 @@ def _tokens(u) -> tuple[int, int, int]:
     return inp, n(u, "output_tokens"), n(getattr(u, "server_tool_use", None), "web_search_requests")
 
 
-def _record(session: Session, batch_id: int, model: str, resp) -> float:
-    """Ledger row plus the batch counters (an atomic UPDATE: rows may run in parallel)."""
+def _record(session: Session, batch_id: int, model: str, resp) -> tuple[float, float, float | None]:
+    """Ledger row plus the batch counters (an atomic UPDATE: rows may run in parallel).
+    Returns (this response's cost, the batch's cost so far, the batch budget or None)."""
     u = getattr(resp, "usage", None)
-    if u is None:
-        return 0.0
-    c = record_usage(session, "batch", getattr(resp, "model", None) or model, u)
-    i, o, s = _tokens(u)
-    session.execute(update(AssistBatch).where(AssistBatch.id == batch_id).values(
-        input_tokens=AssistBatch.input_tokens + i, output_tokens=AssistBatch.output_tokens + o,
-        search_requests=AssistBatch.search_requests + s,
-        cost_usd=AssistBatch.cost_usd + Decimal(str(round(c, 6)))))
+    c = record_usage(session, "batch", getattr(resp, "model", None) or model, u) if u else 0.0
+    i, o, s = _tokens(u) if u else (0, 0, 0)
+    totals = session.execute(
+        update(AssistBatch).where(AssistBatch.id == batch_id).values(
+            input_tokens=AssistBatch.input_tokens + i,
+            output_tokens=AssistBatch.output_tokens + o,
+            search_requests=AssistBatch.search_requests + s,
+            cost_usd=AssistBatch.cost_usd + Decimal(str(round(c, 6))))
+        .returning(AssistBatch.cost_usd, AssistBatch.budget_usd)).first()
     session.commit()
-    return c
+    if totals is None:
+        return c, 0.0, None
+    return c, float(totals[0]), None if totals[1] is None else float(totals[1])
+
+
+def _searches(resp) -> int:
+    stu = getattr(getattr(resp, "usage", None), "server_tool_use", None)
+    try:
+        return int(getattr(stu, "web_search_requests", None) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+_WEB_SEARCH = re.compile(r"web[ _]search", re.IGNORECASE)
 
 
 def _web_search_refused(e: anthropic.BadRequestError) -> bool:
+    """A 400 invalid_request_error whose message names web search (the tool is not
+    available to this organisation)."""
     body = e.body if isinstance(e.body, dict) else {}
     err = body.get("error") if isinstance(body.get("error"), dict) else body
-    return "web_search" in str(err.get("message") or "")
+    return (e.status_code == 400 and err.get("type") == "invalid_request_error"
+            and bool(_WEB_SEARCH.search(str(err.get("message") or ""))))
 
 
 def _set_error(session: Session, row_id: int, error: str) -> None:
-    session.rollback()
-    row = session.get(AssistRow, row_id)
-    if row is not None:
-        row.status, row.error = "error", error
-        session.commit()
+    try:
+        session.rollback()
+        row = session.get(AssistRow, row_id)
+        if row is not None:
+            row.status, row.error = "error", error
+            session.commit()
+    except Exception as e:  # noqa: BLE001 - match_row never raises for a row
+        log.warning("assist row %s: could not store error: %s", row_id, type(e).__name__)
 
 
 def match_row(session_factory, row_id: int, client, cache: dict | None = None,
@@ -381,35 +411,37 @@ def match_row(session_factory, row_id: int, client, cache: dict | None = None,
     searches and series checks are cached by (slug, normalised query or id), and a refused
     web search tool is remembered. Raises KeyRejected only for a rejected Claude key."""
     cache = {} if cache is None else cache
+    spent = [0.0]
+    cred_id = None
     with session_factory() as session:
-        row = session.get(AssistRow, row_id)
-        if row is None:
-            return 0.0
-        row.status, row.error = "checking", None
-        row.proposal = row.test = row.advice = row.confidence = None
-        settings = get_settings_row(session)
-        model, cred_id = settings.model, settings.credential_id
-        web = bool(settings.web_search) and not cache.get(WEB_SEARCH_OFF)
-        batch_id = row.batch_id
-        user = prompts.user_message(row.kpi_name, row.source_name, row.notes)
-        session.commit()
-        scrubber = build_scrubber(session)  # per row: covers keys saved mid-batch
-        first = {"role": "user", "content": scrubber(user)}
-        session.commit()
-
-        spent = [0.0]
-        own = http is None
-        http_client = http or httpx.Client()
+        http_client = None
         try:
+            row = session.get(AssistRow, row_id)
+            if row is None:
+                return 0.0
+            row.status, row.error = "checking", None
+            row.proposal = row.test = row.advice = row.confidence = None
+            settings = get_settings_row(session)
+            model, cred_id = settings.model, settings.credential_id
+            web = bool(settings.web_search) and not cache.get(WEB_SEARCH_OFF)
+            batch_id = row.batch_id
+            user = prompts.user_message(row.kpi_name, row.source_name, row.notes)
+            session.commit()
+            scrubber = build_scrubber(session)  # per row: covers keys saved mid-batch
+            first = {"role": "user", "content": scrubber(user)}
+            session.commit()
+            http_client = http or httpx.Client()
             result = _loop(session, client, http_client, cache, scrubber, model, web,
                            batch_id, first, spent)
             if isinstance(result, str):
                 _set_error(session, row_id, result)
                 return spent[0]
-            status, test = verify(session, result, http_client, cache, scrubber)
+            # what is tested is exactly what is stored (and what Add selected will add)
+            stored = _scrub_obj(result, scrubber)
+            status, test = verify(session, stored, http_client, cache, scrubber)
             row = session.get(AssistRow, row_id)
-            row.status, row.test, row.proposal = status, test, _scrub_obj(result, scrubber)
-            row.advice, row.confidence = row.proposal["notes"] or None, result["confidence"]
+            row.status, row.test, row.proposal = status, test, stored
+            row.advice, row.confidence = stored["notes"] or None, stored["confidence"]
             session.commit()
             return spent[0]
         except anthropic.AuthenticationError:
@@ -422,26 +454,42 @@ def match_row(session_factory, row_id: int, client, cache: dict | None = None,
             _set_error(session, row_id, f"unexpected error: {type(e).__name__}")
             return spent[0]
         finally:
-            if own:
+            if http is None and http_client is not None:
                 http_client.close()
 
 
 def _create(client, model, web, messages, container):
+    # Caching: an explicit breakpoint after the fixed tools + system prompt, plus top-level
+    # automatic caching for the growing history (the turns re-sent on every request).
     kw = {"model": model, "max_tokens": MAX_TOKENS, "thinking": {"type": "adaptive"},
-          "betas": BETAS, "fallbacks": "default", "system": prompts.SYSTEM,
-          "tools": tools(web), "tool_choice": {"type": "auto"}, "messages": messages}
+          "betas": BETAS, "fallbacks": "default",
+          "system": [{"type": "text", "text": prompts.SYSTEM, "cache_control": CACHE}],
+          "cache_control": CACHE, "tools": tools(web), "tool_choice": {"type": "auto"},
+          "messages": messages}
     if container:
         kw["container"] = container
     return client.beta.messages.create(**kw)
 
 
+def _over_budget(session: Session, row_spent: float, batch_cost: float,
+                 budget: float | None) -> bool:
+    if row_spent >= ROW_MAX_USD or (budget is not None and batch_cost >= budget):
+        return True
+    left = cap_left(session)
+    return left is not None and left <= 0
+
+
 def _loop(session, client, http, cache, scrubber, model, web, batch_id, first,
           spent) -> dict | str:
     """The tool loop. Returns the cleaned propose input, or a row error string. Lets
-    AuthenticationError through; other API errors become row errors."""
+    AuthenticationError through; other API errors become row errors.
+
+    Limits: MAX_TOOL_CALLS (client tool calls, web searches and pause_turn resumes) and
+    spend (ROW_MAX_USD, the batch budget, the monthly cap). When one is reached after a
+    tool_use turn, Claude gets one more turn with CAP_REACHED and must propose in it."""
     messages: list[dict] = [first]
     calls = 0
-    nudged = False
+    nudged: str | None = None  # the limit Claude was told about
     container = None
     while True:
         try:
@@ -450,7 +498,8 @@ def _loop(session, client, http, cache, scrubber, model, web, batch_id, first,
             raise
         except anthropic.BadRequestError as e:
             if web and len(messages) == 1 and _web_search_refused(e):
-                # web search not available to this organisation: run without it
+                log.warning("web search refused (%s, HTTP %s): %s; continuing without it",
+                            type(e).__name__, e.status_code, scrubber(str(e.message), 300))
                 cache[WEB_SEARCH_OFF] = True
                 web = False
                 continue
@@ -460,7 +509,9 @@ def _loop(session, client, http, cache, scrubber, model, web, batch_id, first,
             return "Claude unavailable, try again"
         except anthropic.APIStatusError as e:
             return f"Claude API error ({type(e).__name__}, HTTP {e.status_code})"
-        spent[0] += _record(session, batch_id, model, resp)
+        c, batch_cost, budget = _record(session, batch_id, model, resp)
+        spent[0] += c
+        calls += _searches(resp)
         if getattr(resp, "container", None) is not None:
             container = getattr(resp.container, "id", None) or container
         stop = resp.stop_reason
@@ -472,7 +523,12 @@ def _loop(session, client, http, cache, scrubber, model, web, batch_id, first,
         prop = next((b for b in uses if b.name == "propose"), None)
         if prop is not None:
             return _clean(prop.input)
+        over = _over_budget(session, spent[0], batch_cost, budget)
         if stop == "pause_turn":
+            if nudged:
+                return f"no proposal ({nudged})"
+            if over:
+                return "no proposal (budget reached)"
             calls += 1
             if calls > MAX_TOOL_CALLS:
                 return "no proposal (tool-call cap reached)"
@@ -481,16 +537,23 @@ def _loop(session, client, http, cache, scrubber, model, web, batch_id, first,
         if stop != "tool_use" or not uses:
             return f"no proposal ({stop})"
         if nudged:
-            return "no proposal (tool-call cap reached)"
+            return f"no proposal ({nudged})"
         messages.append({"role": "assistant", "content": resp.content})
+        allowed = max(0, MAX_TOOL_CALLS - calls)
         results: list[dict] = []
-        for b in uses:
-            content, is_error = _run_tool(session, http, cache, scrubber, b.name, b.input)
+        for n, b in enumerate(uses):
+            if n < allowed:
+                content, is_error = _run_tool(session, http, cache, scrubber, b.name, b.input)
+            else:
+                content, is_error = TOOL_LIMIT_MSG, True
             results.append({"type": "tool_result", "tool_use_id": b.id, "content": content,
                             "is_error": is_error})
         session.commit()  # no transaction held open across the next API call
-        calls += len(uses)
-        if calls >= MAX_TOOL_CALLS:
+        calls += min(len(uses), allowed)
+        if over:
+            nudged = "budget reached"
+        elif calls >= MAX_TOOL_CALLS:
+            nudged = "tool-call cap reached"
+        if nudged:
             results.append({"type": "text", "text": prompts.CAP_REACHED})
-            nudged = True
         messages.append({"role": "user", "content": results})
