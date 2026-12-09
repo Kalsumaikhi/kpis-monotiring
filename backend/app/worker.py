@@ -182,7 +182,8 @@ def sweep_stale_runs(session_factory: SessionFactory) -> int:
 
 
 def build_scheduler(session_factory: SessionFactory, notifier: Notifier | None,
-                    attempts: login_attempts.AttemptWorker | None = None) -> BackgroundScheduler:
+                    attempts: login_attempts.AttemptWorker | None = None,
+                    assist: assist_batches.AssistWorker | None = None) -> BackgroundScheduler:
     scheduler = BackgroundScheduler(
         timezone="UTC",
         job_defaults={"misfire_grace_time": 3600, "coalesce": True, "max_instances": 1},
@@ -199,12 +200,11 @@ def build_scheduler(session_factory: SessionFactory, notifier: Notifier | None,
         poll_queued_once, "interval", seconds=POLL_SECONDS, args=[session_factory, notifier],
         id="poll-queued", max_instances=1, coalesce=True,
     )
-    # One batch at a time: the job runs a whole batch, and max_instances=1 keeps the next
-    # poll from starting another while it does.
+    # One batch at a time, in the assist worker's own thread: the job returns at once.
+    assist = assist or assist_batches.AssistWorker(session_factory)
     scheduler.add_job(
-        assist_batches.poll_assist_once, "interval", seconds=ASSIST_POLL_SECONDS,
-        args=[session_factory], id="poll-assist", max_instances=1, coalesce=True,
-        misfire_grace_time=30,
+        assist.poll, "interval", seconds=ASSIST_POLL_SECONDS,
+        id="poll-assist", max_instances=1, coalesce=True, misfire_grace_time=30,
     )
     scheduler.add_job(
         assist_batches.purge_old, "interval", days=1, args=[session_factory],
@@ -234,7 +234,8 @@ def main() -> None:
         log.warning("marked %d stale sign-in attempt(s) as failed", swept)
     assist_batches.reset_stale(SessionLocal)  # rows and batches left running by a restart
     assist_batches.purge_old(SessionLocal)
-    scheduler = build_scheduler(SessionLocal, notifier_from_settings())
+    assist = assist_batches.AssistWorker(SessionLocal)
+    scheduler = build_scheduler(SessionLocal, notifier_from_settings(), assist=assist)
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
@@ -244,7 +245,10 @@ def main() -> None:
     while not stop.wait(1):
         pass
     log.info("shutting down")
+    # A running batch finishes the rows in flight, starts no new one and stays queued.
+    assist.stop_event.set()
     scheduler.shutdown(wait=True)
+    assist.stop()
 
 
 if __name__ == "__main__":

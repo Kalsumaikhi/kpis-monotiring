@@ -51,7 +51,10 @@ def _row(kpi, source, notes) -> tuple[dict | None, str | None]:
 def _fields(line: str) -> list[str] | str:
     """The fields of one pasted line, or the reason it cannot be split."""
     if "\t" in line:
-        fields = line.split("\t")
+        try:  # tab-separated, with quotes handled as a spreadsheet copy writes them
+            fields = next(csv.reader([line], delimiter="\t"))
+        except (csv.Error, StopIteration):
+            return "unreadable tab-separated line"
     elif line.lstrip().startswith('"'):
         try:
             fields = next(csv.reader([line.strip()]))
@@ -107,7 +110,9 @@ def parse_paste(text: str) -> dict:
     text = text or ""
     if len(text) > MAX_TEXT:
         raise ValueError("text too long (max 1,000,000 characters)")
-    lines = text.splitlines()
+    # split on "\n" only, so line numbers match what the owner sees (splitlines also breaks
+    # on form feeds, vertical tabs and Unicode separators)
+    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
     if len(lines) > MAX_LINES:
         raise ValueError(f"too many lines (max {MAX_LINES}); {TOO_MANY}")
     items: list[tuple[int, list | str]] = []

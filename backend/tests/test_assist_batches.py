@@ -13,7 +13,8 @@ from decimal import Decimal
 import pytest
 import respx
 from cryptography.fernet import Fernet
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from app import credentials as creds
 from app.api import deps
@@ -27,7 +28,9 @@ from app.models import (
 )
 from app.worker import build_scheduler
 from tests.conftest import api_client
-from tests.test_assist_matcher import FakeClient, api_error, msg, propose, text, usage
+from tests.test_assist_matcher import (
+    FakeClient, api_error, msg, propose, text, tool_use, usage,
+)
 
 AUTH = ("anyone", "secret")
 SECRET = "sk-ant-batch-secret-456"
@@ -39,10 +42,33 @@ def secret_key(monkeypatch):
     monkeypatch.setenv("KPI_SECRET_KEY", Fernet.generate_key().decode())
 
 
-@pytest.fixture(autouse=True)
-def one_at_a_time(monkeypatch):
-    # The test sessions share one DB connection, which two threads must not use at once.
+@pytest.fixture
+def serial(monkeypatch):
+    """PARALLEL = 1 for tests that run the real matcher: the test sessions share one DB
+    connection, which match_row would hold for a whole row in two threads at once. The
+    parallel paths are tested with locked_factory and stand-in rows."""
     monkeypatch.setattr(batches, "PARALLEL", 1)
+
+
+@pytest.fixture
+def locked_factory(db_session):
+    """Sessions on the test connection, one at a time across threads (each `with` block
+    holds the lock), so the real PARALLEL = 2 fan-out can run against the test DB."""
+    conn = db_session.get_bind()
+    lock = threading.RLock()
+
+    class Locked:
+        def __enter__(self):
+            lock.acquire()
+            self.s = Session(bind=conn, join_transaction_mode="create_savepoint")
+            return self.s
+
+        def __exit__(self, *exc):
+            try:
+                self.s.close()
+            finally:
+                lock.release()
+    return Locked
 
 
 @pytest.fixture(autouse=True)
@@ -254,7 +280,7 @@ def test_monthly_cap_402(client, db_session, claude_key):
 
 # --- running ------------------------------------------------------------------------
 
-def test_run_batch_done(db_session, session_factory, claude_key, fake, series_ok, fred_ready):
+def test_run_batch_done(serial, db_session, session_factory, claude_key, fake, series_ok, fred_ready):
     b, rows = make_batch(db_session, ["CPI", "Nothing"], status="running",
                          budget_usd=Decimal("1"))
     c = fake([propose(**builtin()), propose(kind="none", notes="no source")])
@@ -267,7 +293,7 @@ def test_run_batch_done(db_session, session_factory, claude_key, fake, series_ok
     assert len(c.messages.calls) == 2
 
 
-def test_budget_stops_batch_cleanly(db_session, session_factory, claude_key, fake, series_ok, fred_ready):
+def test_budget_stops_batch_cleanly(serial, db_session, session_factory, claude_key, fake, series_ok, fred_ready):
     b, rows = make_batch(db_session, [f"K{n}" for n in range(5)], status="running",
                          budget_usd=Decimal("0.30"))
     fake([costly_propose(**builtin()) for _ in range(5)])
@@ -282,7 +308,7 @@ def test_budget_stops_batch_cleanly(db_session, session_factory, claude_key, fak
     assert float(db_session.get(AssistRow, rows[0].id).cost_usd) == pytest.approx(ROW_USD)
 
 
-def test_monthly_cap_stops_batch(db_session, session_factory, claude_key, fake, series_ok, fred_ready):
+def test_monthly_cap_stops_batch(serial, db_session, session_factory, claude_key, fake, series_ok, fred_ready):
     get_settings_row(db_session).monthly_cap_usd = Decimal("1.00")
     db_session.add(AssistUsage(kind="advice", cost_usd=Decimal("0.85")))
     b, rows = make_batch(db_session, ["A", "B", "C"], status="running",
@@ -296,7 +322,7 @@ def test_monthly_cap_stops_batch(db_session, session_factory, claude_key, fake, 
     assert batch.status == "stopped" and batch.error == "monthly Claude cap reached"
 
 
-def test_key_rejected_ends_batch(db_session, session_factory, claude_key, fake):
+def test_key_rejected_ends_batch(serial, db_session, session_factory, claude_key, fake):
     import anthropic
     b, rows = make_batch(db_session, ["A", "B", "C"], status="running",
                          budget_usd=Decimal("10"))
@@ -311,7 +337,7 @@ def test_key_rejected_ends_batch(db_session, session_factory, claude_key, fake):
     assert db_session.get(Credential, claude_key.id).last_error == "key rejected"
 
 
-def test_key_missing_ends_batch(db_session, session_factory, claude_key):
+def test_key_missing_ends_batch(serial, db_session, session_factory, claude_key):
     # client_factory is the real one: the chosen key was deleted before the batch ran
     db_session.delete(claude_key)
     db_session.commit()
@@ -324,7 +350,7 @@ def test_key_missing_ends_batch(db_session, session_factory, claude_key):
     assert batch.status == "failed" and batch.error == "Claude key missing"
 
 
-def test_key_deleted_mid_batch_ends_batch(db_session, session_factory, claude_key, fake,
+def test_key_deleted_mid_batch_ends_batch(serial, db_session, session_factory, claude_key, fake,
                                           series_ok, fred_ready):
     b, rows = make_batch(db_session, ["A", "B", "C"], status="running",
                          budget_usd=Decimal("10"))
@@ -347,10 +373,10 @@ def test_key_deleted_mid_batch_ends_batch(db_session, session_factory, claude_ke
     assert db_session.get(AssistBatch, b.id).status == "failed"
 
 
-def test_rows_run_two_at_a_time_with_one_cache(db_session, session_factory, monkeypatch,
+def test_rows_run_two_at_a_time_with_one_cache(db_session, locked_factory, monkeypatch,
                                                claude_key):
-    """The real fan-out (PARALLEL = 2) with a stand-in match_row that touches no DB."""
-    monkeypatch.setattr(batches, "PARALLEL", 2)
+    """The real fan-out (PARALLEL = 2) with a stand-in match_row."""
+    assert batches.PARALLEL == 2
     b, rows = make_batch(db_session, [f"K{n}" for n in range(5)], status="running",
                          budget_usd=Decimal("10"))
     monkeypatch.setattr(aclient, "client_factory", lambda session: object())
@@ -363,17 +389,169 @@ def test_rows_run_two_at_a_time_with_one_cache(db_session, session_factory, monk
             seen["caches"].add(id(cache))
             seen["ids"].append(row_id)
         time.sleep(0.05)
+        with factory() as s:
+            s.execute(update(AssistRow).where(AssistRow.id == row_id).values(status="ready"))
+            s.commit()
         with lock:
             live[0] -= 1
         return 0.01
     monkeypatch.setattr(matcher, "match_row", fake_match)
-    monkeypatch.setattr(batches, "_finish_row", lambda *a, **k: None)  # no DB from threads
-    batches.run_batch(session_factory, b.id)
+    batches.run_batch(locked_factory, b.id)
     assert seen["max"] == 2 and len(seen["caches"]) == 1
     assert sorted(seen["ids"]) == sorted(r.id for r in rows)
+    db_session.expire_all()
+    assert all(float(db_session.get(AssistRow, r.id).cost_usd) == pytest.approx(0.01)
+               for r in rows)
+    assert db_session.get(AssistBatch, b.id).status == "done"
 
 
-def test_unexpected_row_failure_is_a_row_error(db_session, session_factory, claude_key, fake):
+def _bumping_match(batch_id, cost=ROW_USD, delay=0.2):
+    """A stand-in match_row that spends `cost` after `delay` s, as match_row's per-response
+    accounting does (batch counter and usage ledger), and marks the row ready."""
+    def match(factory, row_id, client, cache=None, http=None):
+        time.sleep(delay)
+        with factory() as s:
+            s.execute(update(AssistBatch).where(AssistBatch.id == batch_id).values(
+                cost_usd=AssistBatch.cost_usd + Decimal(str(cost))))
+            s.execute(update(AssistRow).where(AssistRow.id == row_id).values(status="ready"))
+            s.add(AssistUsage(kind="batch", cost_usd=Decimal(str(cost))))  # the month's ledger
+            s.commit()
+        return cost
+    return match
+
+
+def test_parallel_rows_do_not_overshoot_budget(db_session, locked_factory, monkeypatch,
+                                               claude_key):
+    """Plan numbers with the real PARALLEL = 2: $0.20 per row, $0.30 budget. The row in
+    flight counts at one row's estimate, so the third row never starts."""
+    assert batches.PARALLEL == 2
+    b, rows = make_batch(db_session, [f"K{n}" for n in range(5)], status="running",
+                         budget_usd=Decimal("0.30"))
+    monkeypatch.setattr(aclient, "client_factory", lambda session: object())
+    monkeypatch.setattr(matcher, "match_row", _bumping_match(b.id))
+    batches.run_batch(locked_factory, b.id)
+    db_session.expire_all()
+    assert [db_session.get(AssistRow, r.id).status for r in rows] == [
+        "ready", "ready", "skipped_budget", "skipped_budget", "skipped_budget"]
+    batch = db_session.get(AssistBatch, b.id)
+    assert batch.status == "stopped" and float(batch.cost_usd) == pytest.approx(0.40)
+
+
+def test_parallel_rows_do_not_overshoot_cap(db_session, locked_factory, monkeypatch,
+                                            claude_key):
+    get_settings_row(db_session).monthly_cap_usd = Decimal("1.00")
+    db_session.add(AssistUsage(kind="advice", cost_usd=Decimal("0.85")))  # 0.15 left
+    b, rows = make_batch(db_session, ["A", "B", "C"], status="running", budget_usd=Decimal("10"))
+    monkeypatch.setattr(aclient, "client_factory", lambda session: object())
+    monkeypatch.setattr(matcher, "match_row", _bumping_match(b.id))
+    batches.run_batch(locked_factory, b.id)
+    db_session.expire_all()
+    # the row in flight reserves 0.15, all that is left: the second row never starts
+    assert [db_session.get(AssistRow, r.id).status for r in rows] == [
+        "ready", "skipped_budget", "skipped_budget"]
+    assert db_session.get(AssistBatch, b.id).error == "monthly Claude cap reached"
+
+
+def test_requeued_during_drain_is_run(db_session, session_factory, serial, monkeypatch,
+                                      claude_key):
+    """_finalise returns False when a row was re-queued after the drain: the loop runs it."""
+    b, rows = make_batch(db_session, ["A", "B"], status="running", budget_usd=Decimal("10"))
+    monkeypatch.setattr(aclient, "client_factory", lambda session: object())
+    ran = []
+
+    def match(factory, row_id, client, cache=None, http=None):
+        ran.append(row_id)
+        with factory() as s:
+            s.execute(update(AssistRow).where(AssistRow.id == row_id).values(status="ready"))
+            s.commit()
+        return 0.0
+    monkeypatch.setattr(matcher, "match_row", match)
+    real_drain = batches._drain
+    calls = [0]
+
+    def drain(*a, **k):
+        out = real_drain(*a, **k)
+        calls[0] += 1
+        if calls[0] == 1:  # a retry lands between the drain and _finalise
+            with session_factory() as s:
+                s.execute(update(AssistRow).where(AssistRow.id == rows[0].id)
+                          .values(status="queued"))
+                s.commit()
+        return out
+    monkeypatch.setattr(batches, "_drain", drain)
+    batches.run_batch(session_factory, b.id)
+    assert ran == [rows[0].id, rows[1].id, rows[0].id] and calls[0] == 2
+    db_session.expire_all()
+    assert db_session.get(AssistBatch, b.id).status == "done"
+
+
+def test_no_row_left_checking_in_an_ended_batch(db_session, session_factory, serial,
+                                                monkeypatch, claude_key):
+    b, rows = make_batch(db_session, ["A", "B"], status="running", budget_usd=Decimal("10"))
+    rows[1].status = "checking"  # e.g. claimed by a worker that died
+    db_session.commit()
+    monkeypatch.setattr(aclient, "client_factory", lambda session: object())
+    monkeypatch.setattr(matcher, "match_row", _bumping_match(b.id, cost=0.0, delay=0))
+    batches.run_batch(session_factory, b.id)
+    db_session.expire_all()
+    r = db_session.get(AssistRow, rows[1].id)
+    assert (r.status, r.error) == ("error", batches.LEFTOVER)
+    assert db_session.get(AssistBatch, b.id).status == "done"
+
+
+def test_shutdown_leaves_batch_queued(db_session, session_factory, serial, monkeypatch,
+                                      claude_key):
+    b, rows = make_batch(db_session, ["A", "B", "C"], status="running",
+                         budget_usd=Decimal("10"))
+    monkeypatch.setattr(aclient, "client_factory", lambda session: object())
+    stop = threading.Event()
+    inner = _bumping_match(b.id, cost=0.0, delay=0)
+
+    def match(*a, **k):
+        stop.set()  # SIGTERM while the first row runs
+        return inner(*a, **k)
+    monkeypatch.setattr(matcher, "match_row", match)
+    batches.run_batch(session_factory, b.id, stop)
+    db_session.expire_all()
+    assert [db_session.get(AssistRow, r.id).status for r in rows] == ["ready", "queued", "queued"]
+    batch = db_session.get(AssistBatch, b.id)
+    assert batch.status == "queued" and batch.finished_at is None
+    assert batches.poll_assist_once(session_factory, stop) == 0  # stopping: claims nothing
+
+
+def test_assist_worker_runs_one_batch_thread(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def poll_once(sf, stop_event):
+        calls.append(stop_event)
+        started.set()
+        release.wait(5)
+        return 1
+    monkeypatch.setattr(batches, "poll_assist_once", poll_once)
+    w = batches.AssistWorker(object())
+    assert w.poll() is True
+    assert started.wait(5)
+    assert w.poll() is False  # a batch is running: returns at once, no second thread
+    release.set()
+    w.stop(5)
+    assert calls == [w.stop_event] and w.stop_event.is_set()
+    assert w.poll() is False  # stopped
+
+
+def test_key_rejected_keeps_row_cost(db_session, session_factory, serial, claude_key, fake):
+    import anthropic
+    b, rows = make_batch(db_session, ["A", "B"], status="running", budget_usd=Decimal("10"))
+    fake([msg(tool_use("list_sources", {}), u=usage(i=50_000, o=0)),
+          api_error(anthropic.AuthenticationError, 401)])
+    batches.run_batch(session_factory, b.id)
+    db_session.expire_all()
+    r = db_session.get(AssistRow, rows[0].id)
+    assert r.error == "Claude key rejected"
+    assert float(r.cost_usd) == pytest.approx(ROW_USD)
+
+
+def test_unexpected_row_failure_is_a_row_error(serial, db_session, session_factory, claude_key, fake):
     b, rows = make_batch(db_session, ["A"], status="running", budget_usd=Decimal("10"))
     fake([msg(text("hmm"), stop="end_turn")])
     batches.run_batch(session_factory, b.id)
@@ -383,7 +561,7 @@ def test_unexpected_row_failure_is_a_row_error(db_session, session_factory, clau
     assert db_session.get(AssistBatch, b.id).status == "done"
 
 
-def test_poll_assist_once(db_session, session_factory, claude_key, fake, series_ok, fred_ready):
+def test_poll_assist_once(serial, db_session, session_factory, claude_key, fake, series_ok, fred_ready):
     assert batches.poll_assist_once(session_factory) == 0
     old, _ = make_batch(db_session, ["A"], status="done")
     b, rows = make_batch(db_session, ["CPI"], status="queued", budget_usd=Decimal("1"))
@@ -400,12 +578,15 @@ def test_reset_stale(db_session, session_factory):
     b, rows = make_batch(db_session, ["A", "B", "C"], status="running")
     rows[0].status, rows[1].status = "checking", "ready"
     done, drows = make_batch(db_session, ["D"], status="done")
+    drows[0].status = "checking"  # left behind in a batch that has ended
     db_session.commit()
-    batches.reset_stale(session_factory)
+    assert batches.reset_stale(session_factory) == (1, 1)
     db_session.expire_all()
     assert db_session.get(AssistBatch, b.id).status == "queued"
     assert [db_session.get(AssistRow, r.id).status for r in rows] == ["queued", "ready", "queued"]
     assert db_session.get(AssistBatch, done.id).status == "done"
+    d = db_session.get(AssistRow, drows[0].id)
+    assert (d.status, d.error) == ("error", "worker restarted")
 
 
 def test_purge_old(db_session, session_factory):
@@ -445,6 +626,12 @@ def test_get_batch_and_list(client, db_session):
     assert [x["kpi_name"] for x in d["rows"]] == ["CPI", "GDP"]
     assert d["rows"][0]["proposal"]["series_id"] == "CPIAUCSL"
     assert d["rows"][0]["addable"] is True and d["rows"][1]["addable"] is False
+    assert d["rows"][0]["kpi_name_to_save"] is None  # a built-in row saves a series id
+    rows[1].status, rows[1].proposal = "ready", custom(kpi_name="Gross domestic product")
+    rows[1].test = {"kind": "custom", "attention": []}
+    db_session.commit()
+    d = client.get(f"/api/assist/batches/{b.id}").json()
+    assert d["rows"][1]["kpi_name_to_save"] == "Gross domestic product"
     assert client.get("/api/assist/batches/999999").status_code == 404
     lst = client.get("/api/assist/batches?limit=1").json()
     assert len(lst) == 1 and "rows" not in lst[0]
@@ -497,6 +684,58 @@ def test_retry_requeues_row_and_batch(client, db_session, claude_key):
     # room for the retried row: budget above the spend by 2 x one row's estimate
     assert float(batch.budget_usd) == pytest.approx(0.40 + 2 * batches.ROW_ESTIMATE_USD)
     assert client.post(f"/api/assist/rows/{rows[1].id}/retry").status_code == 409  # added
+
+
+def test_retry_three_skipped_rows_all_run(client, db_session, session_factory, serial,
+                                         claude_key, fake, series_ok, fred_ready):
+    """Each retried row adds room to the budget, not just the first (review I1)."""
+    b, rows = make_batch(db_session, [f"K{n}" for n in range(5)], status="stopped",
+                         budget_usd=Decimal("0.30"), cost_usd=Decimal("0.40"),
+                         error="batch budget reached")
+    for r in rows[:2]:
+        r.status = "ready"
+    for r in rows[2:]:
+        r.status, r.error = "skipped_budget", "Not checked (budget)"
+    db_session.commit()
+    for r in rows[2:]:
+        assert client.post(f"/api/assist/rows/{r.id}/retry").status_code == 200
+    db_session.expire_all()
+    assert float(db_session.get(AssistBatch, b.id).budget_usd) == pytest.approx(
+        0.40 + 3 * 2 * batches.ROW_ESTIMATE_USD)
+    fake([costly_propose(**builtin()) for _ in range(3)])
+    assert batches.poll_assist_once(session_factory) == 1
+    db_session.expire_all()
+    assert [db_session.get(AssistRow, r.id).status for r in rows[2:]] == ["ready"] * 3
+    assert db_session.get(AssistBatch, b.id).status == "done"
+
+
+def test_retry_cap_covers_every_queued_row(client, db_session, claude_key):
+    get_settings_row(db_session).monthly_cap_usd = Decimal("1.00")
+    db_session.add(AssistUsage(kind="advice", cost_usd=Decimal("0.75")))  # 0.25 left
+    b, rows = make_batch(db_session, ["A", "B"], status="stopped", budget_usd=Decimal("0.30"),
+                         cost_usd=Decimal("0.30"))
+    for r in rows:
+        r.status = "skipped_budget"
+    db_session.commit()
+    assert client.post(f"/api/assist/rows/{rows[0].id}/retry").status_code == 200  # 0.15
+    r = client.post(f"/api/assist/rows/{rows[1].id}/retry")  # needs 0.30 for 2 rows
+    assert r.status_code == 402 and r.json()["detail"] == "monthly Claude cap reached"
+    db_session.expire_all()
+    assert db_session.get(AssistRow, rows[1].id).status == "skipped_budget"
+
+
+def test_patch_row_in_active_batch(client, db_session, session_factory, serial, claude_key,
+                                   fake, series_ok, fred_ready):
+    """An edited queued row is ready at once; the running batch does not re-run it."""
+    b, rows = make_batch(db_session, ["A", "B"], status="running", budget_usd=Decimal("1"))
+    r = client.patch(f"/api/assist/rows/{rows[1].id}", json={"proposal": builtin("UNRATE")})
+    assert r.status_code == 200 and r.json()["status"] == "ready"
+    c = fake([propose(**builtin())])  # one response: only row A runs
+    batches.run_batch(session_factory, b.id)
+    db_session.expire_all()
+    assert len(c.messages.calls) == 1
+    assert db_session.get(AssistRow, rows[1].id).proposal["series_id"] == "UNRATE"
+    assert db_session.get(AssistBatch, b.id).status == "done"
 
 
 def test_retry_needs_ready_assistant_and_free_slot(client, db_session, claude_key):
@@ -624,6 +863,32 @@ def test_add_never_adds_internal_url(client, db_session):
     assert db_session.scalar(select(WatchTarget.id)) is None
 
 
+def test_add_refuses_row_changed_meanwhile(db_session, session_factory):
+    """add_rows re-reads each row FOR UPDATE: an edit since it was read is not added."""
+    b, _ = make_batch(db_session, [], status="done")
+    r1 = ready_row(db_session, b, custom("https://stats.example.org/a"))
+    db_session.get(AssistRow, r1.id).proposal  # loaded: this session now holds the old one
+    with session_factory() as s:  # the owner edits the row in another request
+        s.get(AssistRow, r1.id).proposal = custom("https://stats.example.org/b")
+        s.commit()
+    out = batches.add_rows(db_session, b.id, [r1.id])
+    assert out == {"added": [], "skipped": [{"id": r1.id, "reason": "this row changed meanwhile"}]}
+    assert db_session.scalar(select(WatchTarget.id)) is None
+
+
+def test_add_refuses_row_retried_meanwhile(db_session, session_factory):
+    b, _ = make_batch(db_session, [], status="done")
+    r1 = ready_row(db_session, b, builtin("UNRATE"))
+    fred_source(db_session, config={"series": ["GDP"]})
+    db_session.get(AssistRow, r1.id).status
+    with session_factory() as s:
+        s.get(AssistRow, r1.id).status = "queued"
+        s.commit()
+    out = batches.add_rows(db_session, b.id, [r1.id])
+    assert out["skipped"] == [{"id": r1.id, "reason": "not addable"}]
+    assert db_session.scalar(select(Source.config).where(Source.slug == "fred"))["series"] == ["GDP"]
+
+
 def test_add_busy_source_reports_409_reason(client, db_session, held_lock):
     src = fred_source(db_session, config={"series": ["GDP"]})
     b, _ = make_batch(db_session, [], status="done")
@@ -662,6 +927,22 @@ def test_parse_endpoint_text_and_file(client):
     assert client.post("/api/assist/parse", json={}).status_code == 422
     files = {"file": ("k.pdf", b"x", "application/pdf")}
     assert client.post("/api/assist/parse", files=files).status_code == 422
+
+
+def test_parse_endpoint_refuses_oversized(client, monkeypatch):
+    from app.api import routes_assist
+    monkeypatch.setattr(routes_assist, "MAX_UPLOAD", 100)
+    monkeypatch.setattr(routes_assist, "MULTIPART_OVERHEAD", 0)
+    files = {"file": ("k.csv", b"KPI name,Source name\n" + b"x" * 200, "text/csv")}
+    r = client.post("/api/assist/parse", files=files)
+    assert r.status_code == 413 and r.json()["detail"] == "file too large (max 2 MB)"
+    monkeypatch.setattr(routes_assist, "MAX_JSON_BODY", 50)
+    r = client.post("/api/assist/parse", json={"text": "x" * 100})
+    assert r.status_code == 413
+    monkeypatch.setattr(routes_assist, "MAX_JSON_BODY", 10_000)
+    monkeypatch.setattr(routes_assist, "MAX_PARSE_TEXT", 50)
+    r = client.post("/api/assist/parse", json={"text": "x" * 100})
+    assert r.status_code == 413 and r.json()["detail"].startswith("text too long")
 
 
 def test_endpoints_need_csrf(client, db_session):

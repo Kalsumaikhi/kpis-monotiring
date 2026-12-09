@@ -19,6 +19,7 @@ series under the source lock or creates the custom KPI, one transaction per row.
 from __future__ import annotations
 
 import logging
+import threading
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -139,7 +140,7 @@ def start(session: Session, batch_id: int) -> AssistBatch:
         raise HTTPException(409, ACTIVE)
     est = estimate(session, n)
     left = aclient.cap_left(session)
-    if left is not None and left < est:
+    if left is not None and round(left - est, 6) < 0:
         session.rollback()
         raise HTTPException(402, CAP)
     b.estimate_usd = Decimal(str(est))
@@ -151,6 +152,11 @@ def start(session: Session, batch_id: int) -> AssistBatch:
 
 
 # --- the worker loop ----------------------------------------------------------------
+
+SHUTDOWN = "shutdown"  # _drain's result when the worker is stopping: the batch stays queued
+LEFTOVER = "Not checked (batch ended)"
+RESTARTED = "worker restarted"
+
 
 def _claim(session_factory, batch_id: int) -> int | None:
     """The next queued row of the batch (by position), set to checking; None when none."""
@@ -166,19 +172,23 @@ def _claim(session_factory, batch_id: int) -> int | None:
         return rid
 
 
-def _limits(session_factory, batch_id: int) -> tuple | None:
-    """The stop to apply before the next row starts, or None to go on."""
+def _limits(session_factory, batch_id: int, in_flight: int = 0) -> tuple | None:
+    """The stop to apply before the next row starts, or None to go on. Rows still running
+    count at one row's estimate each, so 2 parallel rows cannot overshoot the budget or the
+    monthly cap by a row."""
     with session_factory() as s:
         if aclient.key_problem(s) is not None:
             s.commit()
             return STOP_KEY_MISSING
         cost, budget = s.execute(select(AssistBatch.cost_usd, AssistBatch.budget_usd)
                                  .where(AssistBatch.id == batch_id)).one()
-        if budget is not None and cost >= budget:
-            return STOP_BUDGET
+        reserved = in_flight * row_estimate(s) if in_flight else 0.0
         left = aclient.cap_left(s)
         s.commit()
-        if left is not None and left <= 0:
+        # rounded to the ledger's 6 decimals: 1.00 - 0.85 - 0.15 is 2.8e-17 in floats
+        if budget is not None and round(float(cost) + reserved - float(budget), 6) >= 0:
+            return STOP_BUDGET
+        if left is not None and round(left - reserved, 6) <= 0:
             return STOP_CAP
         return None
 
@@ -191,14 +201,22 @@ def _finish_row(session_factory, row_id: int, cost: float) -> None:
 
 
 def _run_row(session_factory, row_id: int, client, cache: dict, http: httpx.Client) -> float:
-    cost = matcher.match_row(session_factory, row_id, client, cache, http)
-    _finish_row(session_factory, row_id, cost)
-    return cost
+    cost = 0.0
+    try:
+        cost = matcher.match_row(session_factory, row_id, client, cache, http)
+        return cost
+    except matcher.KeyRejected as e:
+        cost = getattr(e, "cost", 0.0)  # what the row spent before the 401
+        raise
+    finally:
+        _finish_row(session_factory, row_id, cost)
 
 
-def _drain(session_factory, batch_id: int, client, cache: dict, http) -> tuple | None:
-    """Run the batch's queued rows until none is left or a stop applies; returns the stop."""
-    stop: tuple | None = None
+def _drain(session_factory, batch_id: int, client, cache: dict, http,
+           stop_event: threading.Event | None = None) -> tuple | str | None:
+    """Run the batch's queued rows until none is left or a stop applies; returns the stop,
+    or SHUTDOWN when stop_event was set (rows in flight finish, no new row starts)."""
+    stop: tuple | str | None = None
     pending: set[Future] = set()
 
     def collect(futures) -> None:
@@ -219,7 +237,10 @@ def _drain(session_factory, batch_id: int, client, cache: dict, http) -> tuple |
             collect([f for f in pending if f.done()])
             if stop is not None:
                 break
-            stop = _limits(session_factory, batch_id)
+            if stop_event is not None and stop_event.is_set():
+                stop = SHUTDOWN
+                break
+            stop = _limits(session_factory, batch_id, len(pending))
             if stop is not None:
                 break
             row_id = _claim(session_factory, batch_id)
@@ -230,34 +251,49 @@ def _drain(session_factory, batch_id: int, client, cache: dict, http) -> tuple |
                 continue
             pending.add(pool.submit(_run_row, session_factory, row_id, client, cache, http))
         collect(wait(pending).done if pending else [])
+    if stop == SHUTDOWN or (stop_event is not None and stop_event.is_set() and stop is None):
+        return SHUTDOWN
     return stop
 
 
-def _finalise(session_factory, batch_id: int, stop: tuple | None) -> bool:
+def _finalise(session_factory, batch_id: int, stop: tuple | str | None) -> bool:
     """End the batch; False (nothing changed) when rows were re-queued meanwhile and no stop
-    applies, so the loop runs them. The batch row is locked against a concurrent retry."""
+    applies, so the loop runs them. The batch row is locked against a concurrent retry.
+
+    SHUTDOWN puts the batch back to queued with its queued rows, to resume after a restart.
+    Otherwise no row is left queued or checking in an ended batch."""
     with session_factory() as s:
         b = s.get(AssistBatch, batch_id, with_for_update=True)
         if b is None:
             return True
+        leftover = (AssistRow.batch_id == batch_id)
+        if stop == SHUTDOWN:
+            s.execute(update(AssistRow).where(leftover, AssistRow.status == "checking")
+                      .values(status="queued"))
+            b.status = "queued"
+            s.commit()
+            return True
         if stop is None:
-            if s.scalar(select(AssistRow.id).where(AssistRow.batch_id == batch_id,
-                                                   AssistRow.status == "queued").limit(1)):
+            if s.scalar(select(AssistRow.id).where(leftover, AssistRow.status == "queued")
+                        .limit(1)):
                 s.rollback()
                 return False
             b.status, b.error = "done", None
         else:
             b.status, b.error, row_status, row_error = stop
-            s.execute(update(AssistRow).where(AssistRow.batch_id == batch_id,
-                                              AssistRow.status == "queued")
+            s.execute(update(AssistRow).where(leftover, AssistRow.status == "queued")
                       .values(status=row_status, error=row_error))
+        s.execute(update(AssistRow)
+                  .where(leftover, AssistRow.status.in_(("queued", "checking")))
+                  .values(status="error", error=LEFTOVER))
         b.finished_at = _now()
         s.commit()
         return True
 
 
-def run_batch(session_factory, batch_id: int) -> None:
-    """Run one claimed (`running`) batch to its end. Never raises."""
+def run_batch(session_factory, batch_id: int, stop_event: threading.Event | None = None) -> None:
+    """Run one claimed (`running`) batch to its end, or until stop_event is set (then it
+    stays queued). Never raises."""
     try:
         with session_factory() as s:
             try:
@@ -271,7 +307,7 @@ def run_batch(session_factory, batch_id: int) -> None:
         cache: dict = {}  # one per batch: catalogue searches, series checks, web search off
         with httpx.Client() as http:
             while True:
-                stop = _drain(session_factory, batch_id, client, cache, http)
+                stop = _drain(session_factory, batch_id, client, cache, http, stop_event)
                 if _finalise(session_factory, batch_id, stop):
                     return
     except Exception as e:  # noqa: BLE001 - keep the worker alive; the batch says why
@@ -284,8 +320,10 @@ def run_batch(session_factory, batch_id: int) -> None:
             log.exception("could not mark assist batch %s failed", batch_id)
 
 
-def poll_assist_once(session_factory) -> int:
+def poll_assist_once(session_factory, stop_event: threading.Event | None = None) -> int:
     """Claim the oldest queued batch and run it; returns 1 when one ran, else 0."""
+    if stop_event is not None and stop_event.is_set():
+        return 0
     with session_factory() as s:
         oldest = (select(AssistBatch.id).where(AssistBatch.status == "queued")
                   .order_by(AssistBatch.created_at, AssistBatch.id).limit(1).scalar_subquery())
@@ -297,16 +335,55 @@ def poll_assist_once(session_factory) -> int:
         s.commit()
     if bid is None:
         return 0
-    run_batch(session_factory, bid)
+    run_batch(session_factory, bid, stop_event)
     return 1
 
 
+class AssistWorker:
+    """Runs assist batches in one dedicated thread. The scheduler calls poll() every few
+    seconds; it returns at once (no "maximum number of running instances" log while a batch
+    runs). stop() makes the running batch finish its rows in flight, start no new row and
+    go back to queued, so it resumes after the restart."""
+
+    def __init__(self, session_factory) -> None:
+        self.sf = session_factory
+        self.stop_event = threading.Event()
+        self._mu = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def poll(self) -> bool:
+        with self._mu:
+            if self.stop_event.is_set() or (self._thread is not None and self._thread.is_alive()):
+                return False
+            self._thread = threading.Thread(target=self._run, name="assist-batch", daemon=True)
+            self._thread.start()
+            return True
+
+    def _run(self) -> None:
+        try:
+            poll_assist_once(self.sf, self.stop_event)
+        except Exception as e:  # noqa: BLE001 - keep the worker alive
+            log.error("assist poll crashed: %s", type(e).__name__)
+
+    def stop(self, timeout: float | None = None) -> None:
+        self.stop_event.set()
+        with self._mu:
+            t = self._thread
+        if t is not None:
+            t.join(timeout)
+
+
 def reset_stale(session_factory) -> tuple[int, int]:
-    """At worker start: rows left `checking` and batches left `running` go back to `queued`.
-    Returns (rows, batches) reset."""
+    """At worker start: batches left `running` go back to `queued` with their `checking`
+    rows; a `checking` row in any other batch ends `error` ("worker restarted"). Returns
+    (rows re-queued, batches re-queued)."""
     with session_factory() as s:
-        rows = s.execute(update(AssistRow).where(AssistRow.status == "checking")
+        running = select(AssistBatch.id).where(AssistBatch.status == "running")
+        rows = s.execute(update(AssistRow).where(AssistRow.status == "checking",
+                                                 AssistRow.batch_id.in_(running))
                          .values(status="queued")).rowcount
+        s.execute(update(AssistRow).where(AssistRow.status == "checking")
+                  .values(status="error", error=RESTARTED))
         batches = s.execute(update(AssistBatch).where(AssistBatch.status == "running")
                             .values(status="queued")).rowcount
         s.commit()
@@ -335,29 +412,42 @@ def _row_or_404(session: Session, row_id: int, lock: bool = False) -> AssistRow:
 
 
 def retry(session: Session, row_id: int) -> AssistRow:
-    """Put a row back in the queue. A finished batch is queued again, with its budget raised
-    to its spend plus BUDGET_FACTOR x one row's estimate; that needs the assistant ready, no
-    other active batch and room under the monthly cap (422 / 409 / 402)."""
+    """Put a row back in the queue and give the batch room for it: under the batch lock the
+    budget grows by BUDGET_FACTOR x one row's estimate for every retried row (a finished
+    batch from max(budget, spend)). A finished batch is queued again, which needs the
+    assistant ready and no other active batch (422 / 409). The monthly cap must cover one
+    row's estimate for every row the batch still has queued (402)."""
     row = _row_or_404(session, row_id)
     if row.added_at is not None:
         raise HTTPException(409, "already added")
     if row.status in ("queued", "checking"):
         raise HTTPException(409, "this row is already queued or being checked")
-    b = session.get(AssistBatch, row.batch_id, with_for_update=True)  # vs _finalise
-    if b.status in FINAL_BATCH:
+    b = session.get(AssistBatch, row.batch_id, with_for_update=True)  # vs _finalise, retries
+    session.refresh(b)
+    row = session.get(AssistRow, row_id, with_for_update=True, populate_existing=True)
+    if row.added_at is not None or row.status in ("queued", "checking"):
+        session.rollback()
+        raise HTTPException(409, "this row changed meanwhile; reload and try again")
+    finished = b.status in FINAL_BATCH
+    if finished:
         if (err := _not_ready(session)) is not None:
             session.rollback()
             raise err
         if _active_batch(session) is not None:
             session.rollback()
             raise HTTPException(409, ACTIVE)
-        per = row_estimate(session)
-        left = aclient.cap_left(session)
-        if left is not None and left < per:
-            session.rollback()
-            raise HTTPException(402, CAP)
-        floor = max(float(b.budget_usd or 0), float(b.cost_usd or 0))
+    per = row_estimate(session)
+    queued = session.scalar(select(func.count()).where(AssistRow.batch_id == b.id,
+                                                       AssistRow.status == "queued"))
+    left = aclient.cap_left(session)
+    if left is not None and round(left - per * (queued + 1), 6) < 0:
+        session.rollback()
+        raise HTTPException(402, CAP)
+    if b.status != "draft":  # a draft gets its budget at start
+        floor = (max(float(b.budget_usd or 0), float(b.cost_usd or 0)) if finished
+                 else float(b.budget_usd or 0))
         b.budget_usd = Decimal(str(round(floor + BUDGET_FACTOR * per, 6)))
+    if finished:
         b.status, b.error, b.finished_at = "queued", None, None
     row.status, row.error = "queued", None
     _commit_active(session)
@@ -416,8 +506,32 @@ def _ensure_source(session: Session, c) -> Source:
     return session.scalar(select(Source).where(Source.slug == c.slug))
 
 
+CHANGED = "this row changed meanwhile"
+
+
+def _lock_row(session: Session, row_id: int, proposal: dict) -> AssistRow:
+    """Re-read the row FOR UPDATE in the add's own transaction: a retry or an edit that
+    landed since the row was read makes the add refuse (409) instead of adding stale data."""
+    row = session.get(AssistRow, row_id, with_for_update=True, populate_existing=True)
+    if row is None or row.proposal != proposal:
+        raise HTTPException(409, CHANGED)
+    reason = addable_reason(row)
+    if reason:
+        raise HTTPException(409, reason)
+    return row
+
+
+def kpi_name_to_save(row: AssistRow) -> str | None:
+    """The KPI name Add selected saves for a custom row (Claude's or the edited kpi_name,
+    else the name the owner typed); None for other kinds (a built-in row saves a series id)."""
+    p = row.proposal or {}
+    if p.get("kind") != "custom":
+        return None
+    return (p.get("kpi_name") or "").strip() or row.kpi_name
+
+
 def _add_builtin(session: Session, row: AssistRow) -> None:
-    p = row.proposal
+    p = dict(row.proposal)
     c = CONNECTORS.get(p.get("source_slug") or "")
     if c is None or not curated.supports_series(c):
         raise HTTPException(422, "this source doesn't have a series list")
@@ -429,6 +543,7 @@ def _add_builtin(session: Session, row: AssistRow) -> None:
     sid, row_id = src.id, row.id
     session.commit()
     with source_lock(session, sid, BUSY):
+        _lock_row(session, row_id, p)
         src = session.get(Source, sid)
         session.refresh(src)  # it may have changed while we waited
         current = curated.curated_series(src, c.DEFAULT_SERIES)
@@ -443,15 +558,16 @@ def _add_builtin(session: Session, row: AssistRow) -> None:
 
 
 def _add_custom(session: Session, row: AssistRow) -> None:
-    p = row.proposal
+    p = dict(row.proposal)
+    row = _lock_row(session, row.id, p)
     url = (p.get("url") or "").strip()
     problem = url_problem(url)
     if problem:
         raise HTTPException(422, problem)
     if not destination_allowed(urlsplit(url).hostname or ""):  # never an internal address
         raise HTTPException(422, NOT_ALLOWED)
-    name = (p.get("kpi_name") or "").strip() or row.kpi_name
-    if len(name) > 200:
+    name = kpi_name_to_save(row)
+    if not name or len(name) > 200:
         raise HTTPException(422, "KPI name must be 1-200 characters")
     kind = p.get("page_kind") if p.get("page_kind") in matcher.PAGE_KINDS else "auto"
     create_custom_kpi(session, row.source_name, name, url, kind, p.get("selector") or None)

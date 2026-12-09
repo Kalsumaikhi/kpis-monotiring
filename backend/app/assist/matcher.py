@@ -59,7 +59,12 @@ CONFIDENCE = ("high", "medium", "low")
 
 
 class KeyRejected(Exception):
-    """Anthropic answered 401 for the Claude key; the batch must stop."""
+    """Anthropic answered 401 for the Claude key; the batch must stop. `cost` is what the
+    row spent before the 401 (USD)."""
+
+    def __init__(self, cost: float = 0.0):
+        super().__init__("Claude key rejected")
+        self.cost = cost
 
 
 # --- tool definitions -------------------------------------------------------------
@@ -448,7 +453,7 @@ def match_row(session_factory, row_id: int, client, cache: dict | None = None,
             _set_error(session, row_id, "Claude key rejected")
             if cred_id is not None:
                 creds.mark_used(session, cred_id, "key rejected")
-            raise KeyRejected() from None
+            raise KeyRejected(spent[0]) from None
         except Exception as e:  # noqa: BLE001 - row-level: never raise
             log.warning("assist row %s failed: %s", row_id, type(e).__name__)
             _set_error(session, row_id, f"unexpected error: {type(e).__name__}")

@@ -4,6 +4,7 @@ rows, add). Never returns the key's secret."""
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from decimal import Decimal
@@ -144,6 +145,8 @@ def source_advice(slug: str, session: Session = Depends(get_session)):
 
 MAX_PARSE_TEXT = parse.MAX_TEXT
 MAX_UPLOAD = 2 * 1024 * 1024
+MULTIPART_OVERHEAD = 64 * 1024  # boundaries and part headers around the file
+MAX_JSON_BODY = 8 * MAX_PARSE_TEXT  # escaped JSON of MAX_PARSE_TEXT characters, generously
 MAX_POSTED_ROWS = 1000  # before merging duplicates; more than parse.MAX_ROWS is refused anyway
 
 
@@ -201,6 +204,7 @@ def _row_json(r: AssistRow) -> dict:
         "kpi_name": r.kpi_name, "source_name": r.source_name, "notes": r.notes,
         "status": r.status, "proposal": r.proposal, "test": r.test, "advice": r.advice,
         "confidence": r.confidence, "error": r.error, "cost_usd": float(r.cost_usd or 0),
+        "kpi_name_to_save": batches.kpi_name_to_save(r),
         "added_at": iso(r.added_at), "addable": reason is None,
         "not_addable_reason": reason,
     }
@@ -230,14 +234,37 @@ def _batch_or_404(session: Session, batch_id: int) -> AssistBatch:
     return b
 
 
+def _too_large(request: Request, limit: int) -> bool:
+    try:
+        return int(request.headers.get("content-length") or 0) > limit
+    except ValueError:
+        return True
+
+
+async def _read_body(request: Request, limit: int) -> bytes:
+    """The request body, refused with 413 once it passes `limit` bytes (also without a
+    Content-Length)."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > limit:
+            raise HTTPException(413, "request too large")
+    return bytes(data)
+
+
 @router.post("/assist/parse")
 async def parse_input(request: Request):
     """JSON {"text": "..."} or a multipart `file` (.xlsx/.csv). Returns
-    {rows, invalid, merged_duplicates}; 422 for an unreadable input or over 200 rows."""
+    {rows, invalid, merged_duplicates}; 422 for an unreadable input or over 200 rows, 413
+    for an oversized file or text (refused on Content-Length before reading)."""
     ctype = request.headers.get("content-type", "")
     try:
         if ctype.startswith("multipart/form-data"):
-            form = await request.form()
+            if _too_large(request, MAX_UPLOAD + MULTIPART_OVERHEAD):
+                raise HTTPException(413, "file too large (max 2 MB)")
+            if request.headers.get("content-length") is None:
+                raise HTTPException(411, "Content-Length required")
+            form = await request.form(max_files=1, max_fields=5)
             f = form.get("file")
             if f is None or isinstance(f, str):
                 raise HTTPException(422, "send a file or {\"text\": ...}")
@@ -245,8 +272,11 @@ async def parse_input(request: Request):
             if len(data) > MAX_UPLOAD:
                 raise HTTPException(413, "file too large (max 2 MB)")
             return parse.parse_file(f.filename or "", data)
+        if _too_large(request, MAX_JSON_BODY):
+            raise HTTPException(413, "text too long (max 1,000,000 characters)")
+        raw = await _read_body(request, MAX_JSON_BODY)
         try:
-            body = await request.json()
+            body = json.loads(raw)
         except ValueError:
             raise HTTPException(422, "send a file or {\"text\": ...}") from None
         txt = body.get("text") if isinstance(body, dict) else None

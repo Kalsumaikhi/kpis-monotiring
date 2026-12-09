@@ -118,3 +118,15 @@ def test_parse_file_over_200_refused():
     rows = [["KPI name", "Source name"]] + [[f"K{n}", "IMF"] for n in range(MAX_ROWS + 1)]
     with pytest.raises(ValueError, match="split into batches of 200"):
         parse_file("k.xlsx", _xlsx(rows))
+
+
+def test_parse_line_numbers_follow_newlines_only():
+    # a form feed is not a line break for the owner; \r\n is one break
+    res = parse_paste("A, B\x0cC, D\r\nbad\r\n")
+    assert kpis(res) == [("A, B C", "D", None)]
+    assert res["invalid"] == [{"line": 2, "reason": "no source: write 'KPI, Source'"}]
+
+
+def test_parse_tab_lines_handle_quotes():
+    res = parse_paste('"GDP ""real""\tgrowth"\tIMF\t"US, yearly"')
+    assert kpis(res) == [('GDP "real" growth', "IMF", "US, yearly")]
