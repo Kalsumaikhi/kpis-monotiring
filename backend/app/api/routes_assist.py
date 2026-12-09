@@ -106,7 +106,7 @@ def source_advice(slug: str, session: Session = Depends(get_session)):
             raise HTTPException(422, NOT_READY.get(reason, reason))
         if left is not None and left <= 0:
             raise HTTPException(402, "monthly cap reached")
-        wait = advisor.claim(session, slug)
+        wait, token = advisor.claim(session, slug)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001 - setup failure: a clean message, not a bare 500
@@ -125,6 +125,8 @@ def source_advice(slug: str, session: Session = Depends(get_session)):
         raise HTTPException(422, NOT_READY.get(e.reason, e.reason)) from None
     except KeyRejected:
         raise HTTPException(422, "Claude key rejected") from None
+    except advisor.UnknownSource:  # deleted since the check above
+        raise HTTPException(404, "source not found") from None
     except advisor.AdviceError as e:
         billed = e.billed
         raise HTTPException(e.status, e.message) from None
@@ -134,4 +136,5 @@ def source_advice(slug: str, session: Session = Depends(get_session)):
         raise HTTPException(503, f"unexpected error ({type(e).__name__}), try again") from None
     finally:
         if not billed:
-            advisor.release(slug)
+            advisor.release(slug, token)
+        advisor.finish(slug)

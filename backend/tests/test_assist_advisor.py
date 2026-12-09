@@ -96,8 +96,10 @@ def secret_key(monkeypatch):
 @pytest.fixture(autouse=True)
 def fresh_rate_limit():
     advisor._last_calls.clear()
+    advisor._inflight.clear()
     yield
     advisor._last_calls.clear()
+    advisor._inflight.clear()
 
 
 @pytest.fixture
@@ -405,3 +407,104 @@ def test_settings_failure_is_a_clean_error(api, claude_key, fred, monkeypatch):
     monkeypatch.setattr(aclient, "key_problem", boom)
     r = post(api)
     assert r.status_code == 503 and r.json()["detail"].startswith("unexpected error")
+
+
+# --- fix round 1 ------------------------------------------------------------------
+
+def test_second_claim_is_refused(db_session, monkeypatch):
+    wait, token = advisor.claim(db_session, "fred")
+    assert wait == 0 and token is not None
+    wait2, token2 = advisor.claim(db_session, "fred")
+    assert wait2 > 0 and token2 is None
+    # still in flight after the 60 s: refused
+    now = advisor._clock()
+    monkeypatch.setattr(advisor, "_clock", lambda: now + 61)
+    assert advisor.claim(db_session, "fred") == (advisor.INFLIGHT_WAIT_S, None)
+    # unbilled and finished: free again
+    advisor.release("fred", token)
+    advisor.finish("fred")
+    assert advisor.claim(db_session, "fred")[0] == 0
+
+
+def test_stale_release_does_not_free_newer_claim(db_session, monkeypatch):
+    _, old = advisor.claim(db_session, "fred")
+    advisor.finish("fred")
+    now = advisor._clock()
+    monkeypatch.setattr(advisor, "_clock", lambda: now + 61)
+    _, new = advisor.claim(db_session, "fred")
+    assert new != old
+    advisor.release("fred", old)  # a late release from the old request
+    advisor.finish("fred")
+    assert advisor._last_calls["fred"] == new
+    assert advisor.claim(db_session, "fred")[0] > 0
+
+
+def test_source_deleted_mid_request_404(api, claude_key, fred, fake, monkeypatch):
+    def gone(session, slug, scrubber=None):
+        raise advisor.UnknownSource(slug)
+
+    real = advisor.build_context
+    client = fake(answer())
+    monkeypatch.setattr(advisor, "build_context", gone)
+    r = post(api)
+    assert r.status_code == 404 and r.json()["detail"] == "source not found"
+    assert client.messages.calls == []
+    monkeypatch.setattr(advisor, "build_context", real)
+    assert post(api).status_code == 200  # unbilled: the slot was freed
+
+
+def test_usage_retried_in_fresh_session(api, db_session, claude_key, fred, fake, monkeypatch):
+    real = advisor.record_usage
+    calls = []
+
+    def flaky(session, *a, **k):
+        calls.append(session)
+        if len(calls) == 1:
+            raise RuntimeError("db hiccup")
+        return real(session, *a, **k)
+
+    monkeypatch.setattr(advisor, "record_usage", flaky)
+    fake(answer(), answer())
+    r = post(api)
+    assert r.status_code == 200 and r.json()["cost_usd"] > 0
+    assert len(calls) == 2 and calls[1] is not calls[0]
+    (u,) = db_session.scalars(select(AssistUsage)).all()
+    assert u.kind == "advice" and u.subject == "fred"
+    assert post(api).status_code == 429
+
+
+def test_usage_lost_still_keeps_slot(api, db_session, claude_key, fred, fake, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(advisor, "record_usage", broken)
+    fake(answer(), answer())
+    r = post(api)
+    assert r.status_code == 200 and r.json()["cost_usd"] == 0
+    assert db_session.scalars(select(AssistUsage)).all() == []
+    assert post(api).status_code == 429  # billed: the in-process slot is kept
+
+
+def test_error_after_answer_is_billed(api, claude_key, fred, fake, monkeypatch):
+    def boom(obj, scrubber):
+        raise RuntimeError("bad")
+
+    monkeypatch.setattr(advisor, "_clean", boom)
+    fake(answer(), answer())
+    r = post(api)
+    assert r.status_code == 502 and r.json()["detail"] == "unexpected error (RuntimeError)"
+    assert post(api).status_code == 429
+
+
+def test_cache_tokens_priced_by_client_cost(api, db_session, claude_key, fred, fake):
+    resp = answer()
+    resp.usage = SimpleNamespace(input_tokens=2000, output_tokens=500,
+                                 cache_creation_input_tokens=3000,
+                                 cache_read_input_tokens=10000, server_tool_use=None)
+    fake(resp)
+    assert post(api).status_code == 200
+    (u,) = db_session.scalars(select(AssistUsage)).all()
+    want = aclient.cost(MODEL, 2000, 500, cache_read=10000, cache_write=3000)
+    assert float(u.cost_usd) == pytest.approx(want, abs=1e-6)
+    assert want != aclient.cost(MODEL, 15000, 500)  # cache tokens are not priced as input
+    assert u.input_tokens == 15000

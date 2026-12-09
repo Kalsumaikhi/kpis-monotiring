@@ -112,6 +112,10 @@ or two.
 """
 
 
+class UnknownSource(KeyError):
+    """No source with this slug (it may have been deleted since the route checked)."""
+
+
 class AdviceError(Exception):
     """A clean, user-facing failure. `billed`: Claude answered (usage was recorded)."""
 
@@ -179,7 +183,7 @@ def build_context(session: Session, slug: str, scrubber: Scrubber | None = None)
     """The redacted context for one source. Raises KeyError for an unknown slug."""
     src = session.scalar(select(Source).where(Source.slug == slug))
     if src is None:
-        raise KeyError(slug)
+        raise UnknownSource(slug)
     scrubber = scrubber or build_scrubber(session)
     c = CONNECTORS.get(slug) if src.access != "watch" else None
     ctx: dict = {
@@ -229,24 +233,42 @@ def _db_wait(session: Session, slug: str) -> float:
     return RATE_LIMIT_S - (datetime.now(UTC) - last).total_seconds()
 
 
-def claim(session: Session, slug: str) -> int:
-    """0 and the slot is taken, or the whole seconds to wait. Checks this process's memory
-    and, for a restart or another process, the last advice usage row for the slug."""
+INFLIGHT_WAIT_S = 10  # the wait shown while a call for the slug is still running
+_inflight: set[str] = set()
+
+
+def claim(session: Session, slug: str) -> tuple[int, float | None]:
+    """(0, token) when the slot is taken, else (whole seconds to wait, None).
+
+    Checks this process's memory, a call for the slug still in flight, and (for a restart or
+    another process) the last advice usage row for the slug. The caller must call
+    finish(slug) when the request ends, and release(slug, token) when nothing was billed."""
     db_left = _db_wait(session, slug)
     with _lock:
         now = _clock()
         last = _last_calls.get(slug)
         left = max(db_left, RATE_LIMIT_S - (now - last) if last is not None else 0.0)
+        if slug in _inflight:
+            left = max(left, INFLIGHT_WAIT_S)
         if left > 0:
-            return max(1, math.ceil(left))
+            return max(1, math.ceil(left)), None
         _last_calls[slug] = now
-        return 0
+        _inflight.add(slug)
+        return 0, now
 
 
-def release(slug: str) -> None:
-    """Free the slot after a call Claude never answered (nothing billed)."""
+def release(slug: str, token: float | None) -> None:
+    """Free the slot after a call Claude never answered (nothing billed); a stale token (a
+    newer claim has taken the slot since) frees nothing."""
     with _lock:
-        _last_calls.pop(slug, None)
+        if token is not None and _last_calls.get(slug) == token:
+            del _last_calls[slug]
+
+
+def finish(slug: str) -> None:
+    """The request for the slug has ended (whatever the outcome)."""
+    with _lock:
+        _inflight.discard(slug)
 
 
 # --- the call ---------------------------------------------------------------------
@@ -269,8 +291,9 @@ def _clean(obj, scrubber: Scrubber) -> dict:
 def advise(session: Session, slug: str, client) -> dict:
     """One advice call. Returns {slug, source_name, summary, findings, model, cost_usd}.
 
-    Raises KeyError (unknown slug), KeyRejected (401; the key's last_error is set) or
-    AdviceError with a clean message. Commits the usage row before parsing."""
+    Raises UnknownSource (a KeyError), KeyRejected (401; the key's last_error is set) or
+    AdviceError with a clean message (billed=True once Claude has answered). Commits
+    the usage row before parsing."""
     settings = get_settings_row(session)
     model, cred_id = settings.model, settings.credential_id
     scrubber = build_scrubber(session)
@@ -296,11 +319,42 @@ def advise(session: Session, slug: str, client) -> dict:
     except anthropic.APIStatusError as e:
         raise AdviceError(502, f"Claude API error ({type(e).__name__}, HTTP {e.status_code})") \
             from None
+    # From here Claude has answered and the call is billed, whatever happens next.
+    try:
+        return _finish(session, slug, model, scrubber, resp)
+    except AdviceError:
+        raise
+    except Exception as e:  # noqa: BLE001 - billed: keep the slot, give a clean message
+        session.rollback()
+        log.warning("advice for %s failed after the call: %s", slug, type(e).__name__)
+        raise AdviceError(502, f"unexpected error ({type(e).__name__})", billed=True) from None
+
+
+def _record(session: Session, slug: str, model: str, usage) -> float:
+    """Record the advice usage; if that fails, try once more in a fresh session on the same
+    bind (best effort: a lost row only weakens the cap and the restart-proof limit)."""
+    try:
+        spent = record_usage(session, "advice", model, usage, subject=slug)
+        session.commit()
+        return spent
+    except Exception as e:  # noqa: BLE001
+        session.rollback()
+        log.warning("advice usage for %s not recorded (%s); retrying", slug, type(e).__name__)
+    try:
+        with Session(bind=session.get_bind(), join_transaction_mode="create_savepoint") as s:
+            spent = record_usage(s, "advice", model, usage, subject=slug)
+            s.commit()
+            return spent
+    except Exception as e:  # noqa: BLE001
+        log.error("advice usage for %s lost: %s", slug, type(e).__name__)
+        return 0.0
+
+
+def _finish(session: Session, slug: str, model: str, scrubber: Scrubber, resp) -> dict:
     used = getattr(resp, "model", None) or model
     spent = 0.0
     if getattr(resp, "usage", None) is not None:
-        spent = record_usage(session, "advice", used, resp.usage, subject=slug)
-        session.commit()
+        spent = _record(session, slug, used, resp.usage)
     stop = resp.stop_reason
     if stop == "refusal":
         raise AdviceError(502, "Claude declined this request", billed=True)
