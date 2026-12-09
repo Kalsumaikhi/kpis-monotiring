@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ApiError, apiGet, apiSend } from '../../api/client'
-import type { RunNowResult, Source, SourcePatchResult, StoredKey } from '../../api/types'
+import type { AdviceWhere, RunNowResult, Source, SourcePatchResult, StoredKey } from '../../api/types'
 import { fetchKeys } from '../../composables/useKeys'
 import StatusBadge from '../../components/StatusBadge.vue'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import { useToast } from '../../composables/useToast'
 import { absoluteTime, relativeTime } from '../../lib/format'
+import AdviceDialog from './AdviceDialog.vue'
 
 const { show } = useToast()
 const sources = ref<Source[]>([])
@@ -178,6 +179,20 @@ async function saveVersion(s: Source, version: string | null) {
   }
 }
 
+// Ask Claude: the dialog links each finding to the matching control in this table.
+const advising = ref<Source | null>(null)
+function anchorsFor(s: Source): Partial<Record<AdviceWhere, string>> {
+  return {
+    keys: s.credential_supported ? `src-${s.slug}-key` : 'logins',
+    series_editor: s.supports_series ? `src-${s.slug}-series` : `src-${s.slug}`,
+    schedule: `src-${s.slug}-cron`,
+    enable_toggle: `src-${s.slug}-enabled`,
+    custom_kpi: 'custom-sources',
+  }
+}
+
+defineExpose({ load })
+
 async function runNow(s: Source) {
   busy[s.slug] = true
   try {
@@ -212,18 +227,18 @@ async function runNow(s: Source) {
           <tr v-if="loading && !sources.length"><td :colspan="columns" class="muted state">Loading…</td></tr>
           <tr v-else-if="!sources.length"><td :colspan="columns" class="muted state">No built-in sources.</td></tr>
           <template v-for="s in sources" :key="s.slug">
-          <tr :class="{ 'has-series': s.supports_series || s.default_version }">
+          <tr :id="`src-${s.slug}`" :class="{ 'has-series': s.supports_series || s.default_version }">
             <td><strong>{{ s.name }}</strong></td>
             <td>
               <label class="switch">
-                <input type="checkbox" :checked="s.enabled" :disabled="busy[s.slug]" :aria-label="`${s.name} enabled`" @change="toggle(s, $event)" />
+                <input :id="`src-${s.slug}-enabled`" type="checkbox" :checked="s.enabled" :disabled="busy[s.slug]" :aria-label="`${s.name} enabled`" @change="toggle(s, $event)" />
                 <span>{{ s.enabled ? 'On' : 'Off' }}</span>
               </label>
             </td>
             <td>
               <div class="cron">
                 <input
-                  v-model="cron[s.slug]" type="text" class="mono" :data-test="`cron-${s.slug}`" :aria-label="`${s.name} schedule`"
+                  :id="`src-${s.slug}-cron`" v-model="cron[s.slug]" type="text" class="mono" :data-test="`cron-${s.slug}`" :aria-label="`${s.name} schedule`"
                   :aria-invalid="cronError[s.slug] ? 'true' : 'false'" :aria-describedby="cronError[s.slug] ? `ce-${s.slug}` : undefined"
                   @keydown.enter.prevent="saveCron(s)"
                 />
@@ -236,7 +251,7 @@ async function runNow(s: Source) {
             </td>
             <td v-if="showKeys">
               <select
-                v-if="s.credential_supported" :value="s.credential_id === null ? '' : String(s.credential_id)" :data-test="`key-${s.slug}`"
+                v-if="s.credential_supported" :id="`src-${s.slug}-key`" :value="s.credential_id === null ? '' : String(s.credential_id)" :data-test="`key-${s.slug}`"
                 :aria-label="`${s.name} key`" :disabled="busy[s.slug]" @change="setKey(s, $event)"
               >
                 <option value="">None</option>
@@ -255,11 +270,16 @@ async function runNow(s: Source) {
               </template>
               <span v-else class="muted">Never run</span>
             </td>
-            <td><button type="button" class="btn secondary" :data-test="`run-${s.slug}`" :disabled="busy[s.slug]" @click="runNow(s)">Run now</button></td>
+            <td>
+              <div class="acts">
+                <button type="button" class="btn secondary" :data-test="`run-${s.slug}`" :disabled="busy[s.slug]" @click="runNow(s)">Run now</button>
+                <button type="button" class="btn secondary" :data-test="`ask-${s.slug}`" :aria-label="`Ask Claude about ${s.name}`" @click="advising = s">Ask Claude</button>
+              </div>
+            </td>
           </tr>
           <tr v-if="s.supports_series" class="series-row">
             <td :colspan="columns">
-              <details class="series" :open="!!seriesOpen[s.slug]" :data-test="`series-details-${s.slug}`" @toggle="onSeriesToggle(s, $event)">
+              <details :id="`src-${s.slug}-series`" class="series" :open="!!seriesOpen[s.slug]" :data-test="`series-details-${s.slug}`" @toggle="onSeriesToggle(s, $event)">
                 <summary :data-test="`series-summary-${s.slug}`">
                   <svg class="chev" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4" /></svg>
                   Tracked series <span class="muted">({{ (s.series ?? []).length }})</span>
@@ -297,6 +317,10 @@ async function runNow(s: Source) {
         </tbody>
       </table>
     </div>
+    <AdviceDialog
+      v-if="advising" :open="true" :slug="advising.slug" :source-name="advising.name"
+      :anchors="anchorsFor(advising)" :last-run-id="advising.last_run?.id ?? null" @close="advising = null"
+    />
     <ConfirmDialog
       :open="!!pendingRemoval" title="Remove series?" :message="removalMessage"
       confirm-label="Remove series" danger @confirm="confirmRemoval" @cancel="pendingRemoval = null"
@@ -336,5 +360,7 @@ tr.has-series td { border-bottom: 0; }
 .version label { font-weight: 500; }
 .version input { width: 6rem; }
 .series-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.acts .btn { white-space: nowrap; }
 .chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 </style>

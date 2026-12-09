@@ -280,3 +280,126 @@ export interface KeyIn {
   secret: string
 }
 export type KeyPatch = Partial<KeyIn>
+
+// Claude assistant settings: GET/PUT /api/assistant (backend/app/api/routes_assist.py)
+// reason: why the assistant is not ready (null when ready)
+export type AssistantReason = 'no_key' | 'key_missing' | 'bad_key_kind'
+export interface AssistantSettings {
+  ready: boolean
+  reason: AssistantReason | string | null
+  credential_id: number | null
+  key_name: string | null
+  model: string
+  models: string[]
+  web_search: boolean
+  monthly_cap_usd: number // 0 = no cap
+  month_spend_usd: number
+}
+export interface AssistantPut { credential_id?: number | null; model?: string; web_search?: boolean; monthly_cap_usd?: number }
+
+// Add KPIs with Claude: /api/assist/...
+export interface AssistInputRow { kpi_name: string; source_name: string; notes: string | null }
+// POST /api/assist/parse; line is the pasted line or the sheet row (header = 1)
+export interface AssistParseResult {
+  rows: AssistInputRow[]
+  invalid: { line: number; reason: string }[]
+  merged_duplicates: number
+}
+// POST /api/assist/batches (201): a draft batch, nothing runs until start
+export interface AssistDraft { id: number; rows: number; estimate_usd: number; minutes: number }
+export type AssistBatchStatus = 'draft' | 'queued' | 'running' | 'done' | 'stopped' | 'failed'
+export type AssistRowStatus = 'queued' | 'checking' | 'ready' | 'attention' | 'not_found' | 'covered' | 'error' | 'skipped_budget'
+export type AssistProposalKind = 'builtin' | 'covered' | 'custom' | 'none'
+export type AssistPageKind = 'auto' | 'page' | 'api'
+// The propose tool's fields; PATCH /api/assist/rows/{id} accepts exactly these (extra keys are refused)
+export interface AssistProposalBase {
+  kind: AssistProposalKind
+  source_slug?: string | null
+  series_id?: string | null
+  indicator?: string | null
+  url?: string | null
+  page_kind?: AssistPageKind
+  selector?: string | null
+  kpi_name?: string
+  confidence?: 'high' | 'medium' | 'low'
+  needs_key?: boolean
+  needs_licence?: boolean
+  notes?: string
+}
+export interface AssistProposal extends AssistProposalBase { alternatives?: AssistProposalBase[] }
+// The app's own check of the proposal; fields depend on test.kind
+export interface AssistTest {
+  kind?: string
+  ok?: boolean
+  // builtin
+  name?: string | null
+  latest_period?: string | null
+  latest_value?: string | number | null
+  fetched?: boolean
+  // custom (the Test link result)
+  status?: string
+  error?: string | null
+  text_preview?: string
+  json_preview?: { path: string; value: unknown }[]
+  // covered
+  covered?: { code: string; name: string | null; unit: string | null }[]
+  in_catalogue_only?: boolean
+  source_name?: string | null
+  requires_key?: boolean
+  requires_licence?: boolean
+  key_set?: boolean
+  source_enabled?: boolean
+  attention?: string[]
+}
+export interface AssistRow {
+  id: number
+  batch_id: number
+  position: number
+  kpi_name: string
+  source_name: string
+  notes: string | null
+  status: AssistRowStatus
+  proposal: AssistProposal | null
+  test: AssistTest | null
+  advice: string | null
+  confidence: string | null
+  error: string | null
+  cost_usd: number
+  added_at: string | null
+  addable: boolean
+  not_addable_reason: string | null
+}
+export interface AssistBatch {
+  id: number
+  status: AssistBatchStatus
+  error: string | null
+  created_at: string | null
+  started_at: string | null
+  finished_at: string | null
+  estimate_usd: number | null
+  budget_usd: number | null
+  cost_usd: number
+  input_tokens: number
+  output_tokens: number
+  search_requests: number
+  total: number
+  counts: Partial<Record<AssistRowStatus, number>>
+  added: number
+}
+// GET /api/assist/batches/{id}
+export interface AssistBatchDetail extends AssistBatch { rows: AssistRow[] }
+// POST /api/assist/batches/{id}/add
+export interface AssistAddResult { added: number[]; skipped: { id: number; reason: string }[] }
+
+// POST /api/sources/{slug}/advice (Ask Claude)
+export type AdviceSeverity = 'info' | 'warning' | 'problem'
+export type AdviceWhere = 'keys' | 'series_editor' | 'schedule' | 'enable_toggle' | 'custom_kpi' | 'run_detail' | 'none'
+export interface AdviceFinding { severity: AdviceSeverity; finding: string; action: string; where: AdviceWhere }
+export interface Advice {
+  slug: string
+  source_name: string
+  summary: string
+  findings: AdviceFinding[]
+  model: string
+  cost_usd: number
+}
