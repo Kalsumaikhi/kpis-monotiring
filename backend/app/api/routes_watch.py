@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, field_validator
 from sqlalchemy import delete, func, select, update
@@ -23,12 +22,11 @@ from app.api.util import iso, source_lock as _source_lock
 from app.connectors.watch import noisy_target_ids
 from app.core.pipeline import _supersede_held
 from app.core.canonical import dims_to_json, key_hash_for
-from app.connectors.watch.connector import _process
-from app.connectors.watch.extract import flatten_json
+from app.connectors.watch.testing import run_link_test
 from app import credentials as creds
 from app import logins
 from app.connectors.watch.fetch import (
-    NEEDS_HTTPS, NO_BROWSER_KEY, FetchState, fetch_target, preflight,
+    NEEDS_HTTPS, NO_BROWSER_KEY,
 )
 from app.config import get_settings
 from app.models import (
@@ -396,8 +394,6 @@ def test_link(body: TestIn, session: Session = Depends(get_session)):
     """Fetch and extract once; nothing is written. With a login key the page is rendered
     with the saved session only: no sign-in is tried (status login_needed instead)."""
     use_browser = _check_key(session, body.credential_id, body.url, body.use_browser)
-    entry = {"id": 0, "kpi_name": "", "url": body.url, "kind": body.kind,
-             "selector": body.selector or None}
     cred = None
     state = None
     if body.credential_id is not None:
@@ -408,28 +404,8 @@ def test_link(body: TestIn, session: Session = Depends(get_session)):
         if cred.kind == "login":
             state = logins.load_state(session, cred)
         session.commit()  # end the read transaction: none held open during the fetch
-    with httpx.Client(timeout=30) as client:
-        try:
-            if cred is not None and cred.kind == "login":
-                res = preflight(client, FetchState(), body.url)
-                if res is None:
-                    res, _, _ = logins.browser_fetch(body.url, cred, state, body.kind)
-            else:
-                res = fetch_target(client, body.url, use_browser, credential=cred)
-            e = _process(entry, res, cred)
-            if e.get("error"):
-                e["error"] = creds.redact(e["error"], cred)
-        except Exception as exc:  # noqa: BLE001 - report, never 500
-            return {"status": "error", "kind": body.kind, "error": f"unexpected error: {type(exc).__name__}"}
-    out: dict = {"status": e["status"], "kind": e.get("kind", body.kind)}
-    if e["status"] != "ok":
-        out["error"] = e.get("error")
-    elif "json" in e:
-        out["json_preview"] = [{"path": p, "value": v}
-                               for p, v in list(flatten_json(e["json"]).items())[:50]]
-    else:
-        out["text_preview"] = e["text"][:2000]
-    return out
+    return run_link_test(session, body.url, body.kind, body.selector, use_browser=use_browser,
+                         credential=cred, state=state)
 
 
 # --- import ---------------------------------------------------------------------
