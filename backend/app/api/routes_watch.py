@@ -221,19 +221,35 @@ def list_custom_sources(session: Session = Depends(get_session)):
     return out
 
 
-@router.post("/custom-sources", status_code=201)
-def create_target(body: TargetIn, session: Session = Depends(get_session)):
-    use_browser = _check_key(session, body.credential_id, body.url, body.use_browser)
-    source = _find_source(session, body.source_name)
+def create_custom_kpi(session: Session, source_name: str, kpi_name: str, url: str,
+                      kind: str = "auto", selector: str | None = None, *,
+                      use_browser: bool = False, credential_id: int | None = None) -> WatchTarget:
+    """Add a KPI to the custom source named `source_name` (ignoring case), creating the
+    source when missing. Flushed, not committed. HTTPException(409) for a name or link clash
+    (the session is rolled back when the clash is a constraint hit). Used by Add KPI and by
+    the Claude assistant's Add selected; callers validate the name and link first."""
+    source = _find_source(session, source_name)
     if source is not None:
-        msg = _conflict(session, source.id, body.kpi_name, body.url)
+        msg = _conflict(session, source.id, kpi_name, url)
         if msg:
             raise HTTPException(409, msg)
     try:
         if source is None:
-            source = _new_source(session, body.source_name)
-        t = _add_target(session, source, body.kpi_name, body.url, body.kind, body.selector,
-                        use_browser, body.credential_id)
+            source = _new_source(session, source_name)
+        return _add_target(session, source, kpi_name, url, kind, selector, use_browser,
+                           credential_id)
+    except IntegrityError as e:
+        session.rollback()
+        raise _integrity_409(e, "conflicting source or KPI") from None
+
+
+@router.post("/custom-sources", status_code=201)
+def create_target(body: TargetIn, session: Session = Depends(get_session)):
+    use_browser = _check_key(session, body.credential_id, body.url, body.use_browser)
+    t = create_custom_kpi(session, body.source_name, body.kpi_name, body.url, body.kind,
+                          body.selector, use_browser=use_browser,
+                          credential_id=body.credential_id)
+    try:
         session.commit()
     except IntegrityError as e:
         session.rollback()

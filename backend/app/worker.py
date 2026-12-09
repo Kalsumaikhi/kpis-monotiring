@@ -1,5 +1,5 @@
-"""Scheduler worker: cron jobs per source, queued-run poller, job reloader, and interactive
-sign-in attempts (app.login_attempts)."""
+"""Scheduler worker: cron jobs per source, queued-run poller, job reloader, interactive
+sign-in attempts (app.login_attempts) and Claude assistant batches (app.assist.batches)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select, update
 
 from app import login_attempts
+from app.assist import batches as assist_batches
 from app.connectors.registry import resolve_connector, sync_sources
 from app.core.pipeline import (
     Notifier, RunNotQueuedError, SessionFactory, SourceBusyError, _acquire_source_lock,
@@ -24,6 +25,7 @@ log = logging.getLogger(__name__)
 
 POLL_SECONDS = 15
 RELOAD_SECONDS = 60
+ASSIST_POLL_SECONDS = 5
 STALE_ERROR = "worker restarted while running"
 
 
@@ -197,6 +199,17 @@ def build_scheduler(session_factory: SessionFactory, notifier: Notifier | None,
         poll_queued_once, "interval", seconds=POLL_SECONDS, args=[session_factory, notifier],
         id="poll-queued", max_instances=1, coalesce=True,
     )
+    # One batch at a time: the job runs a whole batch, and max_instances=1 keeps the next
+    # poll from starting another while it does.
+    scheduler.add_job(
+        assist_batches.poll_assist_once, "interval", seconds=ASSIST_POLL_SECONDS,
+        args=[session_factory], id="poll-assist", max_instances=1, coalesce=True,
+        misfire_grace_time=30,
+    )
+    scheduler.add_job(
+        assist_batches.purge_old, "interval", days=1, args=[session_factory],
+        id="purge-assist", max_instances=1, coalesce=True,
+    )
     scheduler.add_job(
         reload_jobs, "interval", seconds=RELOAD_SECONDS, args=[scheduler, session_factory, notifier],
         id="reload-jobs", max_instances=1, coalesce=True,
@@ -219,6 +232,8 @@ def main() -> None:
     swept = login_attempts.sweep_stale_attempts(SessionLocal)
     if swept:
         log.warning("marked %d stale sign-in attempt(s) as failed", swept)
+    assist_batches.reset_stale(SessionLocal)  # rows and batches left running by a restart
+    assist_batches.purge_old(SessionLocal)
     scheduler = build_scheduler(SessionLocal, notifier_from_settings())
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

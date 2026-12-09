@@ -1,5 +1,6 @@
-"""Claude assistant API: settings (GET/PUT /api/assistant) and Ask Claude on a source
-(POST /api/sources/{slug}/advice). Never returns the key's secret."""
+"""Claude assistant API: settings (GET/PUT /api/assistant), Ask Claude on a source
+(POST /api/sources/{slug}/advice) and Add KPIs with Claude (/api/assist/...: parse, batches,
+rows, add). Never returns the key's secret."""
 
 from __future__ import annotations
 
@@ -7,16 +8,19 @@ import logging
 import math
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_session
-from app.assist import advisor
+from app.api.util import iso
+from app.assist import advisor, batches, matcher, parse
 from app.assist import client as aclient
 from app.assist.matcher import KeyRejected
-from app.models import Credential, Source
+from app.models import AssistBatch, AssistRow, Credential, Source
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -84,11 +88,7 @@ def put_assistant(body: AssistantPut, session: Session = Depends(get_session)):
     return _json(session)
 
 
-NOT_READY = {
-    "no_key": "no Claude key chosen: pick one on the Claude assistant card",
-    "key_missing": "Claude key missing",
-    "bad_key_kind": aclient.BAD_KEY_MSG,
-}
+NOT_READY = aclient.NOT_READY
 
 
 @router.post("/sources/{slug}/advice")
@@ -138,3 +138,175 @@ def source_advice(slug: str, session: Session = Depends(get_session)):
         if not billed:
             advisor.release(slug, token)
         advisor.finish(slug)
+
+
+# --- batches: Add KPIs with Claude (plan Task 4) --------------------------------------
+
+MAX_PARSE_TEXT = parse.MAX_TEXT
+MAX_UPLOAD = 2 * 1024 * 1024
+MAX_POSTED_ROWS = 1000  # before merging duplicates; more than parse.MAX_ROWS is refused anyway
+
+
+class RowIn(BaseModel):
+    kpi_name: str
+    source_name: str
+    notes: str | None = None
+
+
+class BatchIn(BaseModel):
+    rows: list[RowIn] = Field(..., min_length=1, max_length=MAX_POSTED_ROWS)
+
+
+class AddIn(BaseModel):
+    row_ids: list[int] = Field(..., min_length=1, max_length=parse.MAX_ROWS)
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProposalBase(_Strict):
+    """The `propose` tool's fields (matcher.PROPOSE_TOOL), for the owner's edits."""
+    kind: Literal["builtin", "covered", "custom", "none"]
+    source_slug: str | None = Field(None, max_length=100)
+    series_id: str | None = Field(None, max_length=200)
+    indicator: str | None = Field(None, max_length=200)
+    url: str | None = Field(None, max_length=2048)
+    page_kind: Literal["auto", "page", "api"] = "auto"
+    selector: str | None = Field(None, max_length=500)
+    kpi_name: str = Field("", max_length=200)
+    confidence: Literal["high", "medium", "low"] = "high"
+    needs_key: bool = False
+    needs_licence: bool = False
+    notes: str = Field("", max_length=matcher.NOTES_MAX)
+
+
+class Proposal(ProposalBase):
+    alternatives: list[ProposalBase] = Field(default_factory=list,
+                                             max_length=matcher.MAX_ALTERNATIVES)
+
+
+class RowPatch(_Strict):
+    proposal: Proposal
+
+
+def _f(v) -> float | None:
+    return None if v is None else float(v)
+
+
+def _row_json(r: AssistRow) -> dict:
+    reason = batches.addable_reason(r)
+    return {
+        "id": r.id, "batch_id": r.batch_id, "position": r.position,
+        "kpi_name": r.kpi_name, "source_name": r.source_name, "notes": r.notes,
+        "status": r.status, "proposal": r.proposal, "test": r.test, "advice": r.advice,
+        "confidence": r.confidence, "error": r.error, "cost_usd": float(r.cost_usd or 0),
+        "added_at": iso(r.added_at), "addable": reason is None,
+        "not_addable_reason": reason,
+    }
+
+
+def _batch_json(session: Session, b: AssistBatch) -> dict:
+    counts = dict(session.execute(
+        select(AssistRow.status, func.count()).where(AssistRow.batch_id == b.id)
+        .group_by(AssistRow.status)).all())
+    added = session.scalar(select(func.count()).where(
+        AssistRow.batch_id == b.id, AssistRow.added_at.is_not(None)))
+    return {
+        "id": b.id, "status": b.status, "error": b.error,
+        "created_at": iso(b.created_at), "started_at": iso(b.started_at),
+        "finished_at": iso(b.finished_at),
+        "estimate_usd": _f(b.estimate_usd), "budget_usd": _f(b.budget_usd),
+        "cost_usd": float(b.cost_usd or 0), "input_tokens": b.input_tokens,
+        "output_tokens": b.output_tokens, "search_requests": b.search_requests,
+        "total": sum(counts.values()), "counts": counts, "added": added,
+    }
+
+
+def _batch_or_404(session: Session, batch_id: int) -> AssistBatch:
+    b = session.get(AssistBatch, batch_id)
+    if b is None:
+        raise HTTPException(404, "batch not found")
+    return b
+
+
+@router.post("/assist/parse")
+async def parse_input(request: Request):
+    """JSON {"text": "..."} or a multipart `file` (.xlsx/.csv). Returns
+    {rows, invalid, merged_duplicates}; 422 for an unreadable input or over 200 rows."""
+    ctype = request.headers.get("content-type", "")
+    try:
+        if ctype.startswith("multipart/form-data"):
+            form = await request.form()
+            f = form.get("file")
+            if f is None or isinstance(f, str):
+                raise HTTPException(422, "send a file or {\"text\": ...}")
+            data = await f.read(MAX_UPLOAD + 1)
+            if len(data) > MAX_UPLOAD:
+                raise HTTPException(413, "file too large (max 2 MB)")
+            return parse.parse_file(f.filename or "", data)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(422, "send a file or {\"text\": ...}") from None
+        txt = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(txt, str):
+            raise HTTPException(422, "send a file or {\"text\": ...}")
+        if len(txt) > MAX_PARSE_TEXT:
+            raise HTTPException(413, "text too long (max 1,000,000 characters)")
+        return parse.parse_paste(txt)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+@router.post("/assist/batches", status_code=201)
+def create_batch(body: BatchIn, session: Session = Depends(get_session)):
+    try:
+        rows = parse.check_rows([r.model_dump() for r in body.rows])
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    b = AssistBatch(status="draft")
+    session.add(b)
+    session.flush()
+    for n, r in enumerate(rows):
+        session.add(AssistRow(batch_id=b.id, position=n, **r))
+    est = batches.estimate(session, len(rows))
+    session.commit()
+    return {"id": b.id, "rows": len(rows), "estimate_usd": est,
+            "minutes": batches.minutes(len(rows))}
+
+
+@router.post("/assist/batches/{batch_id}/start")
+def start_batch(batch_id: int, session: Session = Depends(get_session)):
+    b = batches.start(session, batch_id)
+    return _batch_json(session, b)
+
+
+@router.get("/assist/batches")
+def list_batches(limit: int = Query(10, ge=1, le=50), session: Session = Depends(get_session)):
+    bs = session.scalars(select(AssistBatch).order_by(AssistBatch.created_at.desc(),
+                                                      AssistBatch.id.desc()).limit(limit))
+    return [_batch_json(session, b) for b in bs]
+
+
+@router.get("/assist/batches/{batch_id}")
+def get_batch(batch_id: int, session: Session = Depends(get_session)):
+    b = _batch_or_404(session, batch_id)
+    rows = session.scalars(select(AssistRow).where(AssistRow.batch_id == b.id)
+                           .order_by(AssistRow.position, AssistRow.id))
+    return {**_batch_json(session, b), "rows": [_row_json(r) for r in rows]}
+
+
+@router.patch("/assist/rows/{row_id}")
+def patch_row(row_id: int, body: RowPatch, session: Session = Depends(get_session)):
+    return _row_json(batches.patch_row(session, row_id, body.proposal.model_dump()))
+
+
+@router.post("/assist/rows/{row_id}/retry")
+def retry_row(row_id: int, session: Session = Depends(get_session)):
+    return _row_json(batches.retry(session, row_id))
+
+
+@router.post("/assist/batches/{batch_id}/add")
+def add_selected(batch_id: int, body: AddIn, session: Session = Depends(get_session)):
+    return batches.add_rows(session, batch_id, body.row_ids)

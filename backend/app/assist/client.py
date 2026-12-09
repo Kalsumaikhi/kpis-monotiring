@@ -38,6 +38,12 @@ DEFAULT_CACHE_READ_FACTOR = 0.1
 CACHE_WRITE_FACTOR = 1.25
 CACHE_WRITE_1H_FACTOR = 2.0
 MODELS = tuple(PRICES)
+# AssistUnavailable / key_problem reasons as shown to the owner
+NOT_READY = {
+    "no_key": "no Claude key chosen: pick one on the Claude assistant card",
+    "key_missing": "Claude key missing",
+    "bad_key_kind": BAD_KEY_MSG,
+}
 DEFAULT_MODEL = "claude-opus-5-5"
 
 
