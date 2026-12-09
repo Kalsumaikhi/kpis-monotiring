@@ -19,8 +19,9 @@ Catalogue search (Claude assistant; connectors/search.py), verified live 2026-12
 (source 2 = WDI) answers ``{total, source: [{concept: [{id: "Series", variable: [{id,
 metatype: [{id, value}]}]}]}]}``. Each variable carries only the metadata fields that
 matched, so a series whose name did not match has no ``IndicatorName``; those are left out.
-(``/v2/sources/2/search/<q>`` also matches footnotes: about 500 KB per query.) There is no
-check: WDI is a whole-dataset source.
+A query with no match answers HTTP 200 with an XML ``<wb:error>`` "Data not found." (seen
+2026-12-09); that is read as no results. (``/v2/sources/2/search/<q>`` also matches
+footnotes: about 500 KB per query.) There is no check: WDI is a whole-dataset source.
 """
 
 from __future__ import annotations
@@ -64,10 +65,18 @@ class WorldBankWDI:
 
     def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
         q = " ".join(lookup.words(query))
-        body = lookup.cached(("worldbank-wdi", q), lookup.CATALOGUE_TTL, lambda: lookup.get_json(
-            client, f"{SEARCH}/{quote(q, safe='')}", params={"format": "json"}))
+        def load() -> list:  # validated before it is cached
+            resp = lookup.get(client, f"{SEARCH}/{quote(q, safe='')}", params={"format": "json"})
+            if resp.status_code == 200 and resp.content.lstrip().startswith(b"<") \
+                    and b'key="Data not found."' in resp.content:
+                return []  # no match: the API answers 200 with an XML error (2026-12-09)
+            source = lookup.json_body(resp, dict).get("source")
+            if not isinstance(source, list):
+                raise ValueError("World Bank answer without a source list")
+            return source
+
         out = []
-        for src in _dicts(body.get("source")):
+        for src in _dicts(lookup.cached(("worldbank-wdi", q), lookup.CATALOGUE_TTL, load)):
             for concept in _dicts(src.get("concept")):
                 if concept.get("id") != "Series":
                     continue

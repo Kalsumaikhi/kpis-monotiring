@@ -196,12 +196,13 @@ class Oecd:
     # --- catalogue search and check (assistant) ---------------------------------------------
 
     def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
-        body = lookup.cached(("oecd", "dataflows"), lookup.CATALOGUE_TTL, lambda: lookup.get_json(
-            client, f"{BASE}/dataflow/all/all/latest", params={"detail": "allstubs"},
-            headers=STRUCTURE))
+        # _flows validates the shape before anything is cached
+        flows = lookup.cached(("oecd", "dataflows"), lookup.CATALOGUE_TTL, lambda: _flows(
+            lookup.get_json(client, f"{BASE}/dataflow/all/all/latest",
+                            params={"detail": "allstubs"}, headers=STRUCTURE)))
         ws = lookup.words(query)
         out = []
-        for f in _flows(body):
+        for f in flows:
             if not isinstance(f, dict) or not f.get("agencyID") or not f.get("id"):
                 continue
             ref = f"{f['agencyID']},{f['id']}"

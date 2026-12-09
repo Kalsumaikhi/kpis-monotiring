@@ -554,3 +554,49 @@ def test_requests_use_20s_timeout_and_user_agent(client):
     assert req.headers["User-Agent"] == "KPI-Monitor/1.0"
     assert req.extensions["timeout"] == {"connect": 20.0, "read": 20.0, "write": 20.0,
                                          "pool": 20.0}
+
+
+# --- fix round 2 ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("slug,path,good", [
+    ("imf-weo", f"{IMF}/indicators", None),
+    ("oecd", f"{OECD}/dataflow/all/all/latest", "oecd_dataflows.json"),
+    ("worldbank-wdi", f"{WB}/sources/2/concepts/series/search/", "wdi_search.json"),
+])
+def test_wrong_shape_200_is_not_cached(client, slug, path, good):
+    from app.connectors.registry import CONNECTORS
+
+    body = _fx(good) if good else json.loads(
+        (Path(__file__).parent / "fixtures/imf/indicators.json").read_text())
+    with respx.mock:
+        route = respx.get(url__startswith=path).mock(side_effect=[
+            httpx.Response(200, json={"error": "rate limited"}),
+            httpx.Response(200, json=body)])
+        with pytest.raises(ValueError):
+            CONNECTORS[slug].search(client, "gdp")
+        CONNECTORS[slug].search(client, "gdp")
+        assert route.call_count == 2
+
+
+def test_cache_drops_expired_and_is_bounded(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(lookup, "clock", lambda: now[0])
+    for i in range(3000):
+        lookup.cached(("q", i), 600, lambda: i)
+    assert len(lookup._cache) == lookup.MAX_CACHE_ENTRIES
+    # the oldest went first: the newest are still served from the cache
+    assert lookup.cached(("q", 2999), 600, lambda: "reloaded") == 2999
+    assert lookup.cached(("q", 0), 600, lambda: "reloaded") == "reloaded"
+    now[0] += 601
+    lookup.cached("fresh", 600, lambda: 1)
+    assert list(lookup._cache) == ["fresh"]
+
+
+def test_wdi_no_match_xml_is_empty(client):
+    xml = ('<?xml version="1.0" encoding="utf-8"?><wb:error xmlns:wb="http://www.worldbank.org">'
+           '<wb:message id="160" key="Data not found.">The provided parameter value is not '
+           'valid or data not found.</wb:message></wb:error>')
+    with respx.mock:
+        respx.get(url__startswith=f"{WB}/sources/2/concepts/series/search/").mock(
+            return_value=httpx.Response(200, text=xml, headers={"Content-Type": "text/xml"}))
+        assert WorldBankWDI().search(client, "qzxqzx") == []

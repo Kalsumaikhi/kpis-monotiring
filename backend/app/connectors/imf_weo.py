@@ -72,11 +72,13 @@ class ImfWeo:
     raw_suffix = ".json"
 
     def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
-        body = lookup.cached(("imf-weo", "indicators"), lookup.CATALOGUE_TTL,
-                             lambda: lookup.get_json(client, f"{BASE}/indicators"))
-        indicators = body.get("indicators")
-        if not isinstance(indicators, dict):
-            raise ValueError("IMF answer without an indicators object")
+        def load() -> dict:  # validated before it is cached
+            indicators = lookup.get_json(client, f"{BASE}/indicators").get("indicators")
+            if not isinstance(indicators, dict):
+                raise ValueError("IMF answer without an indicators object")
+            return indicators
+
+        indicators = lookup.cached(("imf-weo", "indicators"), lookup.CATALOGUE_TTL, load)
         ws = lookup.words(query)
         out = []
         for code, ind in indicators.items():

@@ -30,6 +30,7 @@ TIMEOUT = 20.0
 MAX_RESULTS = 20
 MAX_BODY = 5 << 20  # bytes per catalogue response (the largest seen: OECD stubs, 1.7 MB)
 CATALOGUE_TTL = 600.0  # seconds a downloaded catalogue is reused
+MAX_CACHE_ENTRIES = 64  # oldest evicted first (WDI keys carry the user's query)
 
 clock: Callable[[], float] = time.monotonic  # tests replace it
 _cache: dict[Any, tuple[float, Any]] = {}
@@ -46,15 +47,23 @@ class ResponseTooLarge(ValueError):
 
 def cached(key, ttl: float, loader: Callable[[], Any]):
     """``loader()``'s value, reused for ``ttl`` seconds per ``key``. An exception from the
-    loader propagates and nothing is stored. The lock is not held while loading, so two
-    threads may both load once; the later value wins."""
+    loader propagates and nothing is stored, so a loader must validate what it returns
+    (raise on a bad shape) before returning it. The lock is not held while loading, so two
+    threads may both load once; the later value wins. Each call drops expired entries, and
+    the cache holds at most MAX_CACHE_ENTRIES (the oldest stored are evicted first)."""
     with _cache_lock:
+        now = clock()
+        for k in [k for k, (expires, _) in _cache.items() if expires <= now]:
+            del _cache[k]
         hit = _cache.get(key)
-        if hit is not None and hit[0] > clock():
+        if hit is not None:
             return hit[1]
     value = loader()
     with _cache_lock:
+        _cache.pop(key, None)  # re-inserted last: dicts keep insertion order
         _cache[key] = (clock() + ttl, value)
+        while len(_cache) > MAX_CACHE_ENTRIES:
+            del _cache[next(iter(_cache))]
     return value
 
 
