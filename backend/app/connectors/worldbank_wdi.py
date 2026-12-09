@@ -50,6 +50,10 @@ def _clean(v) -> str | None:
     return v.strip() if isinstance(v, str) and v.strip() else None
 
 
+def _dicts(value) -> list[dict]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
 class WorldBankWDI:
     slug = "worldbank-wdi"
     attribution = "Source: World Bank, World Development Indicators (CC BY 4.0)"
@@ -59,18 +63,17 @@ class WorldBankWDI:
     raw_suffix = ".zip"
 
     def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
-        body = lookup.get_json(
-            client, f"{SEARCH}/{quote(' '.join(lookup.words(query)), safe='')}",
-            params={"format": "json"})
+        q = " ".join(lookup.words(query))
+        body = lookup.cached(("worldbank-wdi", q), lookup.CATALOGUE_TTL, lambda: lookup.get_json(
+            client, f"{SEARCH}/{quote(q, safe='')}", params={"format": "json"}))
         out = []
-        for src in (body.get("source") or []) if isinstance(body, dict) else []:
-            for concept in src.get("concept") or []:
+        for src in _dicts(body.get("source")):
+            for concept in _dicts(src.get("concept")):
                 if concept.get("id") != "Series":
                     continue
-                for v in concept.get("variable") or []:
-                    meta = {m.get("id"): m.get("value") for m in v.get("metatype") or []
-                            if isinstance(m, dict)}
-                    if v.get("id") and meta.get("IndicatorName"):
+                for v in _dicts(concept.get("variable")):
+                    meta = {m.get("id"): m.get("value") for m in _dicts(v.get("metatype"))}
+                    if isinstance(v.get("id"), str) and isinstance(meta.get("IndicatorName"), str):
                         out.append(lookup.entry(v["id"], meta["IndicatorName"],
                                                 meta.get("Unitofmeasure")))
         return out[:lookup.MAX_RESULTS]

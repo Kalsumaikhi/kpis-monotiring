@@ -371,3 +371,186 @@ def test_fred_key_rejected_is_reported(db_session, client, monkeypatch):
         got = catalogue.search_catalogue(db_session, client, "fred", "gdp")
     assert got == {"error": "key rejected (HTTP 400)"}
     assert FRED_KEY not in json.dumps(got)
+
+
+# --- fix round 1 ------------------------------------------------------------------------------
+
+from app.connectors import search as lookup  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    lookup.clear_cache()
+    yield
+    lookup.clear_cache()
+
+
+@respx.mock
+def test_oecd_check_bare_dataflow_makes_no_data_request(client):
+    meta = respx.get(f"{OECD}/dataflow/OECD.SDD.STES/DSD_STES%40DF_CLI/latest").mock(
+        return_value=_ok("oecd_dataflow_cli.json"))
+    data = respx.get(url__startswith=f"{OECD}/data/")
+    res = Oecd().check(client, "OECD.SDD.STES,DSD_STES@DF_CLI")
+    assert res == {"ok": True, "name": "Composite leading indicators", "latest_period": None,
+                   "latest_value": None, "fetched": False, "error": None}
+    assert meta.called and not data.called
+
+
+def test_cached_reuses_value_until_expiry(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(lookup, "clock", lambda: now[0])
+    calls = []
+
+    def loader():
+        calls.append(1)
+        return len(calls)
+
+    assert lookup.cached("k", 600, loader) == 1
+    now[0] += 599
+    assert lookup.cached("k", 600, loader) == 1
+    now[0] += 2
+    assert lookup.cached("k", 600, loader) == 2
+
+
+def test_cached_never_stores_an_error():
+    def boom():
+        raise ValueError("x")
+
+    with pytest.raises(ValueError):
+        lookup.cached("e", 600, boom)
+    assert lookup.cached("e", 600, lambda: "ok") == "ok"
+
+
+@pytest.mark.parametrize("slug,path,fixture", [
+    ("uis", f"{UIS}/definitions/indicators", "uis_definitions.json"),
+    ("oecd", f"{OECD}/dataflow/all/all/latest", "oecd_dataflows.json"),
+    ("unctad", f"{UNCTAD}/api/datacenter", "unctad_datacenter.json"),
+    ("imf-weo", f"{IMF}/indicators", None),
+    ("worldbank-wdi", f"{WB}/sources/2/concepts/series/search/", "wdi_search.json"),
+])
+def test_catalogue_download_is_cached(client, monkeypatch, slug, path, fixture):
+    from app.connectors.registry import CONNECTORS
+
+    now = [0.0]
+    monkeypatch.setattr(lookup, "clock", lambda: now[0])
+    body = _fx(fixture) if fixture else json.loads(
+        (Path(__file__).parent / "fixtures/imf/indicators.json").read_text())
+    with respx.mock:
+        route = respx.get(url__startswith=path).mock(return_value=httpx.Response(200, json=body))
+        CONNECTORS[slug].search(client, "rate")
+        CONNECTORS[slug].search(client, "rate")
+        assert route.call_count == 1
+        now[0] += lookup.CATALOGUE_TTL + 1
+        CONNECTORS[slug].search(client, "rate")
+        assert route.call_count == 2
+
+
+def test_uis_check_uses_cached_definitions(client):
+    with respx.mock:
+        route = respx.get(f"{UIS}/definitions/indicators").mock(
+            return_value=_ok("uis_definitions.json"))
+        Uis().search(client, "completion")
+        assert Uis().check(client, "CR.1")["ok"] is True
+        assert route.call_count == 1
+
+
+def test_cache_does_not_keep_http_errors(client):
+    with respx.mock:
+        route = respx.get(f"{UIS}/definitions/indicators").mock(side_effect=[
+            httpx.Response(503), _ok("uis_definitions.json")])
+        with pytest.raises(httpx.HTTPStatusError):
+            Uis().search(client, "completion")
+        assert Uis().search(client, "completion")
+        assert route.call_count == 2
+
+
+_WRONG_TYPE_CASES = [
+    ("fred", "search", "gdp", FRED, [1, 2]),
+    ("fred", "check", "UNRATE", FRED, [1, 2]),
+    ("oecd", "search", "prices", OECD, [1, 2]),
+    ("oecd", "check", "OECD.SDD.STES,DSD_STES@DF_CLI", OECD, [1, 2]),
+    ("who-gho", "search", "life", WHO, [1, 2]),
+    ("who-gho", "check", "WHOSIS_000001", WHO, [1, 2]),
+    ("uis", "search", "literacy", UIS, {"a": 1}),
+    ("uis", "check", "CR.1", UIS, {"a": 1}),
+    ("owid", "search", "population", OWID, [1, 2]),
+    ("owid", "check", "population", OWID, [1, 2]),
+    ("unctad", "search", "trade", UNCTAD, {"a": 1}),
+    ("unctad", "check", "US.GDPTotal", UNCTAD, {"a": 1}),
+    ("worldbank-wdi", "search", "gdp", WB, [1, 2]),
+    ("imf-weo", "search", "gdp", IMF, [1, 2]),
+]
+
+
+@pytest.mark.parametrize("kind", ["wrong_type", "html"])
+@pytest.mark.parametrize("slug,method,arg,host,wrong", _WRONG_TYPE_CASES)
+def test_wrong_body_raises_value_error(client, slug, method, arg, host, wrong, kind):
+    from app.connectors.registry import CONNECTORS
+
+    resp = (httpx.Response(200, json=wrong) if kind == "wrong_type" else
+            httpx.Response(200, text="<html><body>maintenance</body></html>",
+                           headers={"Content-Type": "text/html"}))
+    with respx.mock:
+        respx.get(url__startswith=host).mock(return_value=resp)
+        with pytest.raises(ValueError):
+            getattr(CONNECTORS[slug], method)(client, arg, key=FRED_KEY)
+
+
+def test_catalogue_backstop_catches_attribute_errors(db_session, client, monkeypatch):
+    from app.connectors.registry import CONNECTORS
+
+    def bad(*a, **kw):
+        raise AttributeError("'list' object has no attribute 'get'")
+
+    monkeypatch.setattr(CONNECTORS["who-gho"], "search", bad, raising=False)
+    monkeypatch.setattr(CONNECTORS["who-gho"], "check", bad, raising=False)
+    assert catalogue.search_catalogue(db_session, client, "who-gho", "life") == {
+        "error": "AttributeError"}
+    got = catalogue.check_series(db_session, client, "who-gho", "WHOSIS_000001")
+    assert got["ok"] is False and got["error"] == "AttributeError"
+
+
+def test_words_strips_control_characters():
+    assert lookup.words("life\x00expectancy\x07 at\tbirth\x1b") == [
+        "life", "expectancy", "at", "birth"]
+    assert lookup.words("\x00\x01") == []
+
+
+def test_body_cap(client, monkeypatch):
+    monkeypatch.setattr(lookup, "MAX_BODY", 1000)
+    with respx.mock:
+        respx.get(f"{UIS}/definitions/indicators").mock(
+            return_value=httpx.Response(200, content=b"[" + b" " * 2000 + b"]"))
+        with pytest.raises(lookup.ResponseTooLarge, match="larger than"):
+            Uis().search(client, "x")
+
+
+def test_fred_key_only_sent_to_fred_host(db_session, client, monkeypatch):
+    monkeypatch.setenv("KPI_SECRET_KEY", Fernet.generate_key().decode())
+    cred = Credential(name="FRED", kind="query", param_name="api_key",
+                      secret_enc=creds.encrypt(FRED_KEY))
+    db_session.add(cred)
+    db_session.flush()
+    _source(db_session, "fred", credential_id=cred.id)
+    _source(db_session, "who-gho", credential_id=cred.id)  # misconfigured: same key elsewhere
+    with respx.mock:
+        respx.get(f"{FRED}/series/search").mock(return_value=_ok("fred_series_search.json"))
+        respx.get(f"{WHO}/Indicator").mock(return_value=_ok("who_search.json"))
+        catalogue.search_catalogue(db_session, client, "fred", "monetary")
+        catalogue.search_catalogue(db_session, client, "who-gho", "life expectancy")
+        calls = list(respx.calls)
+    assert len(calls) == 2
+    for call in calls:
+        req = call.request
+        carries = FRED_KEY in str(req.url) or any(FRED_KEY in v for v in req.headers.values())
+        assert carries == (req.url.host == "api.stlouisfed.org")
+
+
+@respx.mock
+def test_requests_use_20s_timeout_and_user_agent(client):
+    route = respx.get(f"{WHO}/Indicator").mock(return_value=_ok("who_search.json"))
+    WhoGho().search(client, "life")
+    req = route.calls.last.request
+    assert req.headers["User-Agent"] == "KPI-Monitor/1.0"
+    assert req.extensions["timeout"] == {"connect": 20.0, "read": 20.0, "write": 20.0,
+                                         "pool": 20.0}

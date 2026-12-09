@@ -153,7 +153,10 @@ class Owid:
         body = lookup.get_json(client, "https://ourworldindata.org/api/search",
                                params={"q": query})
         out = []
-        for r in body.get("results") or []:
+        results = body.get("results")
+        if not isinstance(results, list):
+            raise ValueError("OWID search answer without results")
+        for r in results:
             if not isinstance(r, dict) or r.get("type") != "chart":
                 continue
             slug = str(r.get("slug") or "")
@@ -174,10 +177,9 @@ class Owid:
                 return lookup.not_found("chart was renamed (redirect)")
             if resp.status_code == 404:
                 continue
-            resp.raise_for_status()
-            body = resp.json()
-            title = body.get("title") if suffix == ".config.json" else \
-                (body.get("chart") or {}).get("title")
+            body = lookup.json_body(resp, dict)
+            chart = body if suffix == ".config.json" else body.get("chart")
+            title = chart.get("title") if isinstance(chart, dict) else None
             return lookup.checked(title, None, None, fetched=False)
         return lookup.not_found("unknown id")
 

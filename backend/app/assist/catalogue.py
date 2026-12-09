@@ -111,7 +111,8 @@ def search_catalogue(session: Session, client: httpx.Client, slug: str, query: s
         matches = search(client, query, key=_key(session, slug))
     except NeedsKey:
         return {"error": "needs key to search"}
-    except (httpx.HTTPError, KeyRejected, ValueError) as e:
+    except (httpx.HTTPError, KeyRejected, ValueError, AttributeError, TypeError,
+            KeyError) as e:
         return {"error": _error(e)}
     return {"matches": matches[:MAX_RESULTS], "tracked": tracked}
 
@@ -141,5 +142,6 @@ def check_series(session: Session, client: httpx.Client, slug: str, series_id: s
         return check(client, series_id, key=_key(session, slug))
     except NeedsKey:
         return _failed("needs key to check")
-    except (httpx.HTTPError, KeyRejected, ValueError) as e:
+    except (httpx.HTTPError, KeyRejected, ValueError, AttributeError, TypeError,
+            KeyError) as e:
         return _failed(_error(e))

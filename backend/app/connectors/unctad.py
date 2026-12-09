@@ -251,7 +251,9 @@ class Unctad:
         ws = lookup.words(query)
         out: list[dict] = []
         seen: set[str] = set()
-        stack = list(lookup.get_json(client, f"{API}/api/datacenter") or [])
+        stack = list(lookup.cached(("unctad", "datacenter"), lookup.CATALOGUE_TTL,
+                                   lambda: lookup.get_json(client, f"{API}/api/datacenter",
+                                                           expect=list)))
         while stack and len(out) < lookup.MAX_RESULTS:
             folder = stack.pop(0)
             if not isinstance(folder, dict):
@@ -271,15 +273,14 @@ class Unctad:
         if not _REPORT.fullmatch(series_id):
             return lookup.not_found("malformed id")
         base = f"{API}/api/reportMetadata/{quote(series_id, safe='')}"
-        files = lookup.get_json(client, f"{base}/bulkDownloadFiles")
-        if not isinstance(files, list) or not files:
+        files = lookup.get_json(client, f"{base}/bulkDownloadFiles", expect=list)
+        if not files:
             return lookup.not_found("unknown id")
-        resp = lookup.get(client, f"{base}/titleAndPublicationDate")
-        resp.raise_for_status()
-        title = resp.json().get("title") if resp.status_code == 200 else None
-        years = [m for f in files if isinstance(f, dict)
-                 for m in re.findall(r"\bto (\d{4})\b", str(f.get("fileName") or ""))]
-        return lookup.checked(title, max(years) if years else None, None, fetched=False)
+        meta = lookup.get_json(client, f"{base}/titleAndPublicationDate", missing=(204,))
+        names = " ".join(str(f.get("fileName") or "") for f in files if isinstance(f, dict))
+        years = re.findall(r"\bto (\d{4})\b", names)  # "From 1970 to 2025"
+        return lookup.checked((meta or {}).get("title"), max(years, default=None), None,
+                              fetched=False)
 
     def download(self, client: httpx.Client, dest: Path, series: list[str]) -> None:
         failed: dict[str, str] = {}

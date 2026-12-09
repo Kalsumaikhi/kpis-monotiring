@@ -10,39 +10,100 @@ app/assist/catalogue.py, Claude KPI assistant).
   caller reports the exception type and status only).
 
 Every request sends ``HEADERS`` with ``TIMEOUT`` and passes ids via params or
-``quote(id, safe="")``.
+``quote(id, safe="")``. Bodies are streamed and capped at ``MAX_BODY`` (ResponseTooLarge).
+``get_json`` checks the top-level JSON type (ValueError for HTML or the wrong type).
+Whole-catalogue downloads go through ``cached`` (process-level, ``CATALOGUE_TTL``).
 """
 
 from __future__ import annotations
+
+import threading
+import time
+import unicodedata
+from collections.abc import Callable
+from typing import Any
 
 import httpx
 
 HEADERS = {"User-Agent": "KPI-Monitor/1.0"}
 TIMEOUT = 20.0
 MAX_RESULTS = 20
+MAX_BODY = 5 << 20  # bytes per catalogue response (the largest seen: OECD stubs, 1.7 MB)
+CATALOGUE_TTL = 600.0  # seconds a downloaded catalogue is reused
+
+clock: Callable[[], float] = time.monotonic  # tests replace it
+_cache: dict[Any, tuple[float, Any]] = {}
+_cache_lock = threading.Lock()
 
 
 class NeedsKey(Exception):
     """The source's catalogue can't be read without the user's key."""
 
 
+class ResponseTooLarge(ValueError):
+    """A catalogue response was bigger than MAX_BODY."""
+
+
+def cached(key, ttl: float, loader: Callable[[], Any]):
+    """``loader()``'s value, reused for ``ttl`` seconds per ``key``. An exception from the
+    loader propagates and nothing is stored. The lock is not held while loading, so two
+    threads may both load once; the later value wins."""
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit is not None and hit[0] > clock():
+            return hit[1]
+    value = loader()
+    with _cache_lock:
+        _cache[key] = (clock() + ttl, value)
+    return value
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
 def get(client: httpx.Client, url: str, *, params=None, headers=None,
         follow_redirects: bool = False) -> httpx.Response:
-    """GET with the shared User-Agent and timeout."""
-    return client.get(url, params=params, headers={**HEADERS, **(headers or {})},
-                      timeout=TIMEOUT, follow_redirects=follow_redirects)
+    """GET with the shared User-Agent and timeout; the body is read (decoded) up to
+    MAX_BODY bytes, beyond which ResponseTooLarge is raised."""
+    with client.stream("GET", url, params=params, headers={**HEADERS, **(headers or {})},
+                       timeout=TIMEOUT, follow_redirects=follow_redirects) as resp:
+        body = bytearray()
+        for chunk in resp.iter_bytes():
+            body += chunk
+            if len(body) > MAX_BODY:
+                raise ResponseTooLarge(f"response larger than {MAX_BODY >> 20} MB")
+        # The body is already decoded: drop the headers that describe the wire encoding.
+        kept = [(k, v) for k, v in resp.headers.multi_items()
+                if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
+        return httpx.Response(resp.status_code, headers=kept, content=bytes(body),
+                              request=resp.request)
 
 
-def get_json(client: httpx.Client, url: str, **kw):
-    """GET, raise for a non-2xx status, return the JSON body (ValueError if it is not JSON)."""
-    resp = get(client, url, **kw)
+def json_body(resp: httpx.Response, expect: type = dict):
+    """Raise for a non-2xx status; return the JSON body. ValueError when it is not JSON
+    (an HTML page) or its top level is not ``expect`` (dict or list)."""
     resp.raise_for_status()
-    return resp.json()
+    body = resp.json()  # json.JSONDecodeError is a ValueError
+    if not isinstance(body, expect):
+        raise ValueError(f"expected a JSON {expect.__name__}, got {type(body).__name__}")
+    return body
+
+
+def get_json(client: httpx.Client, url: str, *, expect: type = dict, missing: tuple = (),
+             **kw):
+    """GET and ``json_body``; None when the status is in ``missing`` (e.g. 204, 404)."""
+    resp = get(client, url, **kw)
+    if resp.status_code in missing:
+        return None
+    return json_body(resp, expect)
 
 
 def words(query: str) -> list[str]:
-    """The lowercased words of a query."""
-    return [w for w in str(query).lower().split() if w]
+    """The lowercased words of a query; control characters (NUL included) split words."""
+    text = "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in str(query))
+    return [w for w in text.lower().split() if w]
 
 
 def matches(ws: list[str], *texts) -> bool:

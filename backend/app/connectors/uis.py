@@ -129,10 +129,9 @@ class Uis:
     # --- catalogue search and check (assistant) ---------------------------------------------
 
     def _definitions(self, client: httpx.Client) -> list[dict]:
-        body = lookup.get_json(client, f"{API}/definitions/indicators",
-                               headers={"Accept": "application/json"})
-        if not isinstance(body, list):
-            raise ValueError("UIS indicator definitions are not a list")
+        body = lookup.cached(("uis", "definitions"), lookup.CATALOGUE_TTL, lambda: lookup.get_json(
+            client, f"{API}/definitions/indicators", expect=list,
+            headers={"Accept": "application/json"}))
         return [d for d in body if isinstance(d, dict) and d.get("indicatorCode")]
 
     @staticmethod

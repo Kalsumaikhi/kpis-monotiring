@@ -101,6 +101,14 @@ def _odata(text: str) -> str:
     return str(text).replace("'", "''")
 
 
+def _values(body: dict) -> list:
+    """An OData answer's ``value`` list (ValueError if it is not a list)."""
+    value = body.get("value")
+    if not isinstance(value, list):
+        raise ValueError("OData answer without a value list")
+    return value
+
+
 class WhoGho:
     slug = "who-gho"
     default_cron = "17 5 * * 5"  # weekly (Fri): WHO updates indicators irregularly
@@ -156,14 +164,14 @@ class WhoGho:
                                params={"$filter": flt, "$top": lookup.MAX_RESULTS},
                                headers={"Accept": "application/json"})
         return [lookup.entry(v["IndicatorCode"], v.get("IndicatorName"))
-                for v in body.get("value") or []
+                for v in _values(body)
                 if isinstance(v, dict) and v.get("IndicatorCode")][:lookup.MAX_RESULTS]
 
     def check(self, client: httpx.Client, series_id: str, key=None) -> dict:
         body = lookup.get_json(client, f"{API}/Indicator",
                                params={"$filter": f"IndicatorCode eq '{_odata(series_id)}'"},
                                headers={"Accept": "application/json"})
-        found = [v for v in body.get("value") or [] if isinstance(v, dict)]
+        found = [v for v in _values(body) if isinstance(v, dict)]
         if not found:
             return lookup.not_found("unknown id")
         name = found[0].get("IndicatorName")
@@ -171,7 +179,7 @@ class WhoGho:
                                params={"$top": 1, "$orderby": "TimeDim desc",
                                        "$select": "SpatialDim,TimeDim,NumericValue,Value"},
                                headers={"Accept": "application/json"})
-        rows = [v for v in body.get("value") or [] if isinstance(v, dict)]
+        rows = [v for v in _values(body) if isinstance(v, dict)]
         if not rows:
             return lookup.not_found("no observations", name)
         value = rows[0].get("NumericValue")

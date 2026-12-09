@@ -196,11 +196,12 @@ class Oecd:
     # --- catalogue search and check (assistant) ---------------------------------------------
 
     def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
-        body = lookup.get_json(client, f"{BASE}/dataflow/all/all/latest",
-                               params={"detail": "allstubs"}, headers=STRUCTURE)
+        body = lookup.cached(("oecd", "dataflows"), lookup.CATALOGUE_TTL, lambda: lookup.get_json(
+            client, f"{BASE}/dataflow/all/all/latest", params={"detail": "allstubs"},
+            headers=STRUCTURE))
         ws = lookup.words(query)
         out = []
-        for f in (body.get("data") or {}).get("dataflows") or []:
+        for f in _flows(body):
             if not isinstance(f, dict) or not f.get("agencyID") or not f.get("id"):
                 continue
             ref = f"{f['agencyID']},{f['id']}"
@@ -216,14 +217,16 @@ class Oecd:
         except ValueError:
             return lookup.not_found("malformed id")
         agency, flow, *version = ref.split(",")
-        resp = lookup.get(client, "/".join((
+        body = lookup.get_json(client, "/".join((
             f"{BASE}/dataflow", quote(agency, safe=""), quote(flow, safe=""),
-            quote(version[0] if version else "latest", safe=""))), headers=STRUCTURE)
-        if resp.status_code == 404:
+            quote(version[0] if version else "latest", safe=""))), headers=STRUCTURE,
+            missing=(404,))
+        if body is None:
             return lookup.not_found("unknown id")
-        resp.raise_for_status()
-        flows = (resp.json().get("data") or {}).get("dataflows") or [{}]
-        name = flows[0].get("name") if isinstance(flows[0], dict) else None
+        flows = _flows(body)
+        name = flows[0].get("name") if flows else None
+        if key_filter == "all":  # a bare dataflow: the metadata confirms it, no data request
+            return lookup.checked(name, None, None, fetched=False)
         url = f"{BASE}/data/{quote(ref, safe='')}/{quote(key_filter, safe='+')}"
         resp = lookup.get(client, url,
                           params={"format": "csvfile", "lastNObservations": 1},
@@ -278,6 +281,15 @@ class Oecd:
             for s in ok:
                 with z.open(members[s]) as f:
                     yield from sdmx.rows(_text(f), s)
+
+
+def _flows(body: dict) -> list[dict]:
+    """The dataflow entries of an SDMX-JSON structure message (ValueError if malformed)."""
+    data = body.get("data")
+    flows = data.get("dataflows") if isinstance(data, dict) else None
+    if not isinstance(flows, list):
+        raise ValueError("SDMX structure message without data.dataflows")
+    return [f for f in flows if isinstance(f, dict)]
 
 
 def _text(f) -> io.TextIOWrapper:

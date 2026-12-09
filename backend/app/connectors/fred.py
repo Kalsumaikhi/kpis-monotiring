@@ -227,10 +227,7 @@ class Fred:
             raise KeyRejected(resp.status_code)
         if resp.status_code == 400 and "does not exist" in message:
             return {"_unknown": True}
-        resp.raise_for_status()
-        if not isinstance(body, dict):
-            raise ValueError("FRED answered with something that is not JSON")
-        return body
+        return lookup.json_body(resp, dict)
 
     def search(self, client: httpx.Client, query: str, key: str | None = None) -> list[dict]:
         body = self._lookup(client, "series/search",
