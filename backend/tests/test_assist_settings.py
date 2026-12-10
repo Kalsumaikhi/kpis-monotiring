@@ -293,3 +293,85 @@ def test_record_usage_prices_cached_tokens(db_session):
     del usage.cache_creation
     assert aclient.record_usage(db_session, "batch", "claude-opus-5-5", usage) == pytest.approx(
         0.4 + 0.2 + 0.20 + 0.2 * 5.0)
+
+
+# --- final polish: month tokens, web search unavailable --------------------------
+
+def test_get_reports_month_tokens(client, db_session):
+    now = datetime.now(timezone.utc)
+    last_month = aclient._month_start(now).replace(year=now.year - 1)
+    db_session.add_all([
+        AssistUsage(at=now, kind="batch", cost_usd=Decimal("1"), input_tokens=1200,
+                    output_tokens=300),
+        AssistUsage(at=now, kind="advice", cost_usd=Decimal("0.5"), input_tokens=800,
+                    output_tokens=50),
+        AssistUsage(at=last_month, kind="batch", cost_usd=Decimal("9"), input_tokens=99_999,
+                    output_tokens=99_999),
+    ])
+    db_session.flush()
+    d = client.get("/api/assistant").json()
+    assert d["month_input_tokens"] == 2000 and d["month_output_tokens"] == 350
+    assert d["month_spend_usd"] == pytest.approx(1.5)
+    assert aclient.month_usage(db_session) == (pytest.approx(1.5), 2000, 350)
+
+
+def test_month_tokens_zero_by_default(client):
+    d = client.get("/api/assistant").json()
+    assert d["month_input_tokens"] == 0 and d["month_output_tokens"] == 0
+    assert d["web_search_unavailable_at"] is None
+
+
+def _flag(db_session, on: bool):
+    s = aclient.get_settings_row(db_session)
+    s.web_search_unavailable_at = datetime.now(timezone.utc) if on else None
+    db_session.flush()
+
+
+def test_web_search_unavailable_shown_and_cleared_by_toggle(client, db_session):
+    _flag(db_session, True)
+    assert client.get("/api/assistant").json()["web_search_unavailable_at"] is not None
+    # saving other settings (or the same web_search value) keeps it
+    r = client.put("/api/assistant", json={"web_search": True, "monthly_cap_usd": 5})
+    assert r.json()["web_search_unavailable_at"] is not None
+    r = client.put("/api/assistant", json={"web_search": False})
+    assert r.json()["web_search_unavailable_at"] is None
+    _flag(db_session, True)
+    r = client.put("/api/assistant", json={"web_search": True})
+    assert r.json()["web_search_unavailable_at"] is None
+
+
+def test_web_search_unavailable_cleared_by_another_key(client, db_session):
+    cid = make_key(client)
+    client.put("/api/assistant", json={"credential_id": cid})
+    _flag(db_session, True)
+    assert client.put("/api/assistant", json={"credential_id": cid}).json()[
+        "web_search_unavailable_at"] is not None
+    other = make_key(client, name="Claude 2")
+    r = client.put("/api/assistant", json={"credential_id": other})
+    assert r.json()["web_search_unavailable_at"] is None
+
+
+def test_migration_0015_downgrade_and_upgrade(db_session):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import text
+    from tests.test_schema_plan2 import _load_migration
+
+    mod = _load_migration("0015_web_search_unavailable.py", "m0015")
+    has = text("SELECT count(*) FROM information_schema.columns WHERE table_name = "
+               "'assistant_settings' AND column_name = 'web_search_unavailable_at'")
+    with Operations.context(MigrationContext.configure(db_session.connection())):
+        mod.downgrade()
+        assert db_session.execute(has).scalar() == 0
+        mod.upgrade()
+        assert db_session.execute(has).scalar() == 1
+
+
+def test_models_match_migrations(db_session):
+    """`alembic check` is clean: the models (one-active-batch index included) match head."""
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+    from app.models import Base
+
+    ctx = MigrationContext.configure(db_session.connection())
+    assert compare_metadata(ctx, Base.metadata) == []

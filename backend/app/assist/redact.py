@@ -103,6 +103,8 @@ def build_scrubber(session: Session) -> Scrubber:
 
 def assist_redact(session: Session | None, text: str, limit: int | None = None,
                   scrubber: Scrubber | None = None) -> str:
+    """The single-string entry point: scrub one text (building a Scrubber unless one is
+    given). Code that scrubs many strings builds one with build_scrubber and reuses it."""
     if not text:
         return text
     if scrubber is None:

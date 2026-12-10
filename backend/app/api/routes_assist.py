@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_session
+from app.api.routes_credentials import _used_by
 from app.api.util import iso
 from app.assist import advisor, batches, matcher, parse
 from app.assist import client as aclient
@@ -41,12 +42,15 @@ def _json(session: Session) -> dict:
     s = aclient.get_settings_row(session)
     reason = aclient.key_problem(session, s)
     key = session.get(Credential, s.credential_id) if s.credential_id is not None else None
+    spend, tokens_in, tokens_out = aclient.month_usage(session)
     return {
         "ready": reason is None, "reason": reason,
         "credential_id": s.credential_id, "key_name": key.name if key else None,
         "model": s.model, "models": list(aclient.MODELS), "web_search": s.web_search,
+        "web_search_unavailable_at": iso(s.web_search_unavailable_at),
         "monthly_cap_usd": float(s.monthly_cap_usd),
-        "month_spend_usd": round(aclient.month_spend(session), 6),
+        "month_spend_usd": round(spend, 6),
+        "month_input_tokens": tokens_in, "month_output_tokens": tokens_out,
     }
 
 
@@ -76,12 +80,19 @@ def put_assistant(body: AssistantPut, session: Session = Depends(get_session)):
             raise HTTPException(404, "key not found")
         if not aclient.key_shape_ok(key):
             raise HTTPException(422, aclient.BAD_KEY_MSG)
+        # the Claude key is sent only to api.anthropic.com: never one a source or KPI sends
+        if _used_by(session, [key.id]):
+            raise HTTPException(409, aclient.KEY_IN_USE_MSG)
     s = aclient.get_settings_row(session)
     if "credential_id" in data:
+        if data["credential_id"] != s.credential_id:
+            s.web_search_unavailable_at = None  # another key may be another organisation
         s.credential_id = data["credential_id"]
     if "model" in data:
         s.model = data["model"]
     if "web_search" in data:
+        if data["web_search"] != s.web_search:
+            s.web_search_unavailable_at = None  # toggled: try web search afresh
         s.web_search = data["web_search"]
     if "monthly_cap_usd" in data:
         s.monthly_cap_usd = Decimal(str(round(data["monthly_cap_usd"], 2)))

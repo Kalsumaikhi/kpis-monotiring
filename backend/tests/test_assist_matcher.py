@@ -594,3 +594,39 @@ def test_setup_failure_marks_row_error(db_session, session_factory, row, monkeyp
     _, spent, r = run(session_factory, db_session, row, [])
     assert spent == 0.0
     assert r.status == "error" and r.error == "unexpected error: RuntimeError"
+
+
+# --- web search unavailable, persisted (final polish) ------------------------------
+
+def _web_flag(db_session):
+    db_session.expire_all()
+    return get_settings_row(db_session).web_search_unavailable_at
+
+
+def test_web_search_refused_is_persisted(db_session, session_factory, row):
+    assert _web_flag(db_session) is None
+    cache = {}
+    run(session_factory, db_session, row,
+        [bad_request("tools.5: Web search is not enabled for this organization."), propose()],
+        cache=cache)
+    assert _web_flag(db_session) is not None
+    assert cache[matcher.ANSWERED] is True
+
+
+def test_successful_web_search_clears_the_flag(db_session, session_factory, row):
+    from datetime import datetime, timezone
+    get_settings_row(db_session).web_search_unavailable_at = datetime.now(timezone.utc)
+    db_session.flush()
+    # an answer without a search leaves the flag
+    run(session_factory, db_session, row, [propose()])
+    assert _web_flag(db_session) is not None
+    run(session_factory, db_session, row, [
+        msg(tool_use("propose", proposal()), stop="tool_use", u=usage(searches=1))])
+    assert _web_flag(db_session) is None
+
+
+def test_failed_call_does_not_set_answered(db_session, session_factory, row):
+    cache = {}
+    run(session_factory, db_session, row, [api_error(anthropic.BadRequestError, 400)],
+        cache=cache)
+    assert matcher.ANSWERED not in cache

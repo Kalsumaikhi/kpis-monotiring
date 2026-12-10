@@ -265,13 +265,13 @@ The Claude assistant helps you add KPIs when you know *what* you want and *where
 
 1. Get an API key from the Anthropic console.
 2. In Settings → Keys, click "Add key" and choose **Header**. Header name: `x-api-key`. Leave the prefix empty. Paste the Anthropic key as the secret. There is no host to fill in: the assistant only ever sends this key to `api.anthropic.com`, whatever else is configured. (Set `KPI_SECRET_KEY` first, as for every key.)
-3. In the **Claude assistant** card (just below Keys), pick that key. The card shows "Ready" when it can be used, or "Add a Claude key" when none is picked. Saving a key of another type, or one with a prefix, is refused with "the Claude key must be a header key x-api-key for api.anthropic.com".
+3. In the **Claude assistant** card (just below Keys), pick that key. Use a key of its own: a key that a source or custom KPI uses is refused with "this key is used by sources or KPIs; add a separate key for Claude", and the Claude key can't be given to a source or KPI ("this is the Claude key; it is only sent to api.anthropic.com"). The card shows "Ready" when it can be used, or "Add a Claude key" when none is picked. Saving a key of another type, or one with a prefix, is refused with "the Claude key must be a header key x-api-key for api.anthropic.com".
 
 The card also has:
 
 - **Model**: `claude-opus-5-5` by default; Sonnet and Haiku are cheaper. If Claude declines a request, Anthropic may answer with a fallback model instead; a model missing from the app's price table is counted at the highest listed price.
-- **Web search**: on by default. When on, Claude may search the web (up to 3 searches per step) to find a source's publication page when no built-in source fits. Turn it off to keep Claude to the app's own catalogues and to the links you type. If your Anthropic organisation does not offer web search, the rows carry on without it.
-- **Monthly cap (USD)**: $20 by default; 0 means no cap. Below it, "This month: $x.xx of $20.00" is the spend so far (calendar month, UTC).
+- **Web search**: on by default. When on, Claude may search the web (up to 3 searches per step) to find a source's publication page when no built-in source fits. Turn it off to keep Claude to the app's own catalogues and to the links you type. If your Anthropic organisation does not offer web search, the rows carry on without it and the card shows "Web search unavailable for this key/org" next to the switch. That note goes away after the next search that works, or when you switch web search off and on again (or pick another key).
+- **Monthly cap (USD)**: $20 by default; 0 means no cap. Below it, "This month: $x.xx of $20.00" is the spend so far (calendar month, UTC), followed by the input and output tokens used this month.
 
 ### Adding KPIs: "Add KPIs with Claude"
 
@@ -284,7 +284,7 @@ The panel sits below the Claude assistant card, above Custom sources, and has tw
   - **200 rows at most per batch.** More is refused with "split into batches of 200"; nothing is cut off.
   - It then shows "N rows · about $X · about M min". Click **Start**.
 
-The results table fills in as rows finish (about half a minute each, two at a time). You can leave the page and come back: the panel remembers the last batch until you click "Done with this batch". Each row shows its status, the proposal, the app's own test with a sample value, badges ("Needs key", "Needs licence", "Low confidence") and Claude's note. A link row also says "Will be saved as “*KPI name*” in *source*".
+The results table fills in as rows finish (about half a minute each, two at a time). You can leave the page and come back: the panel remembers the last batch until you click "Done with this batch". Each row shows its status, the proposal, the app's own test with a sample value, badges ("Needs key", "Needs licence", "Low confidence") and Claude's note, with up to 2 alternatives Claude also considered (shown only; Edit the row to use one). A link row also says "Will be saved as “*KPI name*” in *source*".
 
 | Status | Meaning | Can be added? |
 |---|---|---|
@@ -324,7 +324,7 @@ Sent: the KPI names, source names and notes you type; the list of built-in sourc
 
 Never sent: key values, login passwords, saved login cookies. Everything passes one scrubber first, which replaces every stored key's secret (in all its forms), every login password and saved-session cookie, and the value of any link parameter that looks secret (a name containing `key`, `token`, `secret`, `password`, `sig`, `signature` or `auth`). Page text that tries to give Claude instructions is treated as data: proposals are still tested by the app and added only by you.
 
-Catalogue searches, series checks and link tests are made by the app itself, with the usual safety rules (robots.txt, 1 request per second per host, no internal addresses). A source's own key (for example FRED's) is sent only to that source, as scheduled runs do, never to Anthropic.
+Catalogue searches, series checks and link tests are made by the app itself, with the usual safety rules (robots.txt, no internal addresses, and 1 request per second per host within one link test; link tests for different rows are not paced against each other). A source's own key (for example FRED's) is sent only to that source, as scheduled runs do, never to Anthropic.
 
 ### Troubleshooting
 
@@ -332,6 +332,8 @@ Catalogue searches, series checks and link tests are made by the app itself, wit
 |---|---|
 | "Claude assistant not ready: no Claude key chosen: pick one on the Claude assistant card" | Pick the key on the card |
 | "the Claude key must be a header key x-api-key for api.anthropic.com" | Edit the key: type Header, header name `x-api-key`, no prefix |
+| "this key is used by sources or KPIs; add a separate key for Claude" | Add a separate Header key for Claude (`x-api-key`, your Anthropic key) and pick that one on the card |
+| "this is the Claude key; it is only sent to api.anthropic.com" | Give the source or KPI its own key |
 | "Claude key missing" | The chosen key was deleted or can't be read (`KPI_SECRET_KEY` changed). Add it again and pick it on the card |
 | "Claude key rejected" | Anthropic refused the key (the key also shows the error in Keys). Replace the secret, then Retry the rows |
 | "monthly Claude cap reached" / "monthly cap reached" | Raise the cap on the card, or wait for next month |

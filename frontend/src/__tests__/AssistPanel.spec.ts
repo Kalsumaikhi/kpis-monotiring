@@ -22,6 +22,7 @@ const STORE_KEY = 'kpi-monitor.assist.batch'
 const READY = {
   ready: true, reason: null, credential_id: 1, key_name: 'Anthropic', model: 'claude-opus-5-5',
   models: ['claude-opus-5-5'], web_search: true, monthly_cap_usd: 20, month_spend_usd: 0,
+  month_input_tokens: 0, month_output_tokens: 0, web_search_unavailable_at: null,
 }
 
 const row = (id: number, over: Record<string, unknown> = {}) => ({
@@ -500,5 +501,35 @@ describe('AssistPanel results', () => {
     await w.get('[data-test=close-batch]').trigger('click')
     expect(localStorage.getItem(STORE_KEY)).toBeNull()
     expect(w.find('[data-test=results]').exists()).toBe(false)
+  })
+
+  it('shows up to 2 of Claude\'s alternatives in the notes cell, linking only http(s) URLs', async () => {
+    localStorage.setItem(STORE_KEY, '7')
+    const alternatives = [
+      { kind: 'custom', url: 'https://stats.example.org/cpi', page_kind: 'page', kpi_name: 'CPI', notes: 'official page' },
+      { kind: 'custom', url: 'javascript:alert(1)', page_kind: 'auto', kpi_name: 'CPI', notes: '' },
+      { kind: 'builtin', source_slug: 'imf', series_id: 'PCPI', kpi_name: 'CPI', notes: '' },
+    ]
+    const r1 = row(1, { proposal: { ...row(1).proposal, alternatives } })
+    const r2 = row(2, { proposal: { ...row(2).proposal, alternatives: [{ kind: 'builtin', source_slug: 'imf', series_id: 'PCPI', notes: 'IMF IFS' }, { kind: 'none' }] } })
+    apiGet.mockResolvedValue(batch({}, [r1, r2, row(3)]))
+    const w = mount(AssistPanel)
+    await flushPromises()
+    const alts = w.get('[data-test=alts-1]')
+    expect(alts.findAll('li')).toHaveLength(2)
+    const a = w.get('[data-test=alt-link-1-0]')
+    expect(a.attributes('href')).toBe('https://stats.example.org/cpi')
+    expect(a.attributes('rel')).toBe('noopener noreferrer')
+    expect(alts.text()).toContain('official page')
+    // not http(s): shown as text, never as a link
+    expect(w.find('[data-test=alt-link-1-1]').exists()).toBe(false)
+    expect(w.get('[data-test=alt-link-text-1-1]').text()).toBe('javascript:alert(1)')
+    expect(alts.findAll('a')).toHaveLength(1)
+    // a built-in alternative; 'none' is not listed
+    const alts2 = w.get('[data-test=alts-2]')
+    expect(alts2.findAll('li')).toHaveLength(1)
+    expect(alts2.text()).toContain('imf · PCPI')
+    expect(alts2.text()).toContain('IMF IFS')
+    expect(w.find('[data-test=alts-3]').exists()).toBe(false)
   })
 })

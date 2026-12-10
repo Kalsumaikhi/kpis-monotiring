@@ -294,6 +294,10 @@ export interface AssistantSettings {
   web_search: boolean
   monthly_cap_usd: number // 0 = no cap
   month_spend_usd: number
+  month_input_tokens: number
+  month_output_tokens: number
+  // set when Anthropic refused the web search tool for this key/org; cleared by a later search
+  web_search_unavailable_at: string | null
 }
 export interface AssistantPut { credential_id?: number | null; model?: string; web_search?: boolean; monthly_cap_usd?: number }
 

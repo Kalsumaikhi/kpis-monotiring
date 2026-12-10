@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app import credentials as creds
 from app.api.routes_sources import SERIES_CHANGE
 from app.api.routes_watch import create_custom_kpi
 from app.api.util import source_lock
@@ -303,11 +304,22 @@ def _finalise(session_factory, batch_id: int, stop: tuple | str | None) -> bool:
         return True
 
 
+def _mark_key_used(session_factory, cred_id: int) -> None:
+    """Once per batch run in which Claude answered: the Claude key's last_used_at is now and
+    its last_error is cleared. Not after a rejected key (that row set last_error)."""
+    try:
+        with session_factory() as s:
+            creds.mark_used(s, cred_id, None)
+    except Exception as e:  # noqa: BLE001 - bookkeeping only
+        log.warning("assist batch: could not mark the Claude key used: %s", type(e).__name__)
+
+
 def run_batch(session_factory, batch_id: int, stop_event: threading.Event | None = None) -> None:
     """Run one claimed (`running`) batch to its end, or until stop_event is set (then it
     stays queued). Never raises."""
     try:
         with session_factory() as s:
+            cred_id = aclient.claude_key_id(s)
             try:
                 client = aclient.client_factory(s)
             except aclient.AssistUnavailable:
@@ -321,7 +333,9 @@ def run_batch(session_factory, batch_id: int, stop_event: threading.Event | None
             while True:
                 stop = _drain(session_factory, batch_id, client, cache, http, stop_event)
                 if _finalise(session_factory, batch_id, stop):
-                    return
+                    break
+        if cache.get(matcher.ANSWERED) and stop != STOP_KEY_REJECTED and cred_id is not None:
+            _mark_key_used(session_factory, cred_id)
     except Exception as e:  # noqa: BLE001 - keep the worker alive; the batch says why
         log.exception("assist batch %s crashed", batch_id)
         try:

@@ -25,7 +25,7 @@ from decimal import Decimal
 
 import anthropic
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app import credentials as creds
@@ -35,7 +35,7 @@ from app.assist.redact import EXCERPT_LIMIT, Scrubber, build_scrubber
 from app.connectors.registry import CONNECTORS
 from app.connectors.search import words
 from app.connectors.watch.testing import run_link_test
-from app.models import AssistBatch, AssistRow, Source
+from app.models import AssistantSettings, AssistBatch, AssistRow, Source
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +52,9 @@ TOOL_LIMIT_MSG = "tool-call limit reached"
 # Set in the per-batch cache once the API refuses the web search tool, so later rows of
 # the batch run without it (spec settled point 1).
 WEB_SEARCH_OFF = "web_search_unavailable"
+# Set in the per-batch cache once Claude has answered any request of the batch: the key
+# works, so run_batch records its use (credentials.mark_used) when the batch ends.
+ANSWERED = "answered"
 
 KINDS = ("builtin", "covered", "custom", "none")
 PAGE_KINDS = ("auto", "page", "api")
@@ -397,6 +400,20 @@ def _web_search_refused(e: anthropic.BadRequestError) -> bool:
             and bool(_WEB_SEARCH.search(str(err.get("message") or ""))))
 
 
+def _web_search_flag(session: Session, unavailable: bool) -> None:
+    """Store (or clear) assistant_settings.web_search_unavailable_at, shown on the Claude
+    card. Only an actual change is written; best effort (never fails the row)."""
+    try:
+        cond = (AssistantSettings.web_search_unavailable_at.is_(None) if unavailable
+                else AssistantSettings.web_search_unavailable_at.is_not(None))
+        session.execute(update(AssistantSettings).where(AssistantSettings.id == 1, cond)
+                        .values(web_search_unavailable_at=func.now() if unavailable else None))
+        session.commit()
+    except Exception as e:  # noqa: BLE001
+        session.rollback()
+        log.warning("could not store the web search state: %s", type(e).__name__)
+
+
 def _set_error(session: Session, row_id: int, error: str) -> None:
     try:
         session.rollback()
@@ -507,6 +524,7 @@ def _loop(session, client, http, cache, scrubber, model, web, batch_id, first,
                             type(e).__name__, e.status_code, scrubber(str(e.message), 300))
                 cache[WEB_SEARCH_OFF] = True
                 web = False
+                _web_search_flag(session, True)
                 continue
             return "Claude API error (BadRequestError, HTTP 400)"
         except (anthropic.RateLimitError, anthropic.OverloadedError,
@@ -515,8 +533,12 @@ def _loop(session, client, http, cache, scrubber, model, web, batch_id, first,
         except anthropic.APIStatusError as e:
             return f"Claude API error ({type(e).__name__}, HTTP {e.status_code})"
         c, batch_cost, budget = _record(session, batch_id, model, resp)
+        cache[ANSWERED] = True
         spent[0] += c
-        calls += _searches(resp)
+        searched = _searches(resp)
+        calls += searched
+        if web and searched:
+            _web_search_flag(session, False)  # web search works for this key/org again
         if getattr(resp, "container", None) is not None:
             container = getattr(resp.container, "id", None) or container
         stop = resp.stop_reason

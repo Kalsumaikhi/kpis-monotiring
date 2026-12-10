@@ -84,6 +84,12 @@ const capText = computed(() => {
   if (!s) return ''
   return s.monthly_cap_usd > 0 ? `${usd(s.month_spend_usd)} of ${usd(s.monthly_cap_usd)}` : `${usd(s.month_spend_usd)} (no cap)`
 })
+const tokensText = computed(() => {
+  const s = assistant.value
+  if (!s) return ''
+  const n = (v: number) => (v ?? 0).toLocaleString('en-US')
+  return `${n(s.month_input_tokens)} input · ${n(s.month_output_tokens)} output tokens`
+})
 const overCap = computed(() => {
   const s = assistant.value
   return !!s && s.monthly_cap_usd > 0 && s.month_spend_usd >= s.monthly_cap_usd
@@ -141,11 +147,13 @@ const overCap = computed(() => {
             <input v-model="webSearch" type="checkbox" data-test="claude-web" />
             <span>Let Claude search the web for publication pages</span>
           </label>
+          <span v-if="assistant.web_search_unavailable_at" class="warn-text small" data-test="claude-web-unavailable">Web search unavailable for this key/org</span>
         </div>
         <div class="foot">
           <p data-test="claude-spend">
             <span class="muted">This month:</span> <strong :class="{ 'error-text': overCap }">{{ capText }}</strong>
             <span v-if="overCap" class="error-text small"> · cap reached</span>
+            <span class="muted small" data-test="claude-tokens"> · {{ tokensText }}</span>
           </p>
           <button type="submit" class="btn" data-test="claude-save" :disabled="saving || !dirty">{{ saving ? 'Saving…' : 'Save' }}</button>
         </div>
@@ -167,5 +175,6 @@ const overCap = computed(() => {
 .lbl { font-weight: 600; font-size: 0.875rem; }
 .switch { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; min-height: 38px; }
 .switch input { width: 18px; height: 18px; flex: none; accent-color: var(--accent); }
+.warn-text { color: var(--status-warn); }
 .sm { min-height: 30px; padding: 0 10px; }
 </style>

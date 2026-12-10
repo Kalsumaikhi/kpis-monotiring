@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
 from app import watch_import
+from app.assist import client as aclient
 from app.api.deps import get_session
 from app.api.util import iso, source_lock as _source_lock
 from app.connectors.watch import noisy_target_ids
@@ -117,6 +118,8 @@ def _check_key(session: Session, credential_id: int | None, url: str, use_browse
     row = session.get(Credential, credential_id)
     if row is None:
         raise HTTPException(422, "unknown key")
+    if row.id == aclient.claude_key_id(session):
+        raise HTTPException(422, aclient.CLAUDE_KEY_MSG)
     if urlsplit(url).scheme != "https":
         raise HTTPException(422, NEEDS_HTTPS)
     if row.kind == "login":
@@ -458,6 +461,10 @@ def _classify(session: Session, rows: list[dict]) -> list[dict]:
                 out.append(res)
                 continue
             key = keys[key_name.lower()]
+            if key.id == aclient.claude_key_id(session):
+                res.update(status="invalid", error=aclient.CLAUDE_KEY_MSG)
+                out.append(res)
+                continue
             if key.kind == "login":
                 err = creds.login_host_error(key, r["url"])
                 if err:
@@ -529,6 +536,7 @@ def _confirm_rows(session: Session, rows: list[dict]) -> dict:
     created_sources = created_targets = skipped = 0
     skipped_rows: list[dict] = []
     known_keys = {row.id: row for row in session.scalars(select(Credential))}
+    claude_key = aclient.claude_key_id(session)
 
     def skip(r: dict, reason: str) -> None:
         skipped_rows.append({"row": r.get("row"), "source_name": r["source_name"],
@@ -542,6 +550,10 @@ def _confirm_rows(session: Session, rows: list[dict]) -> dict:
         if cid is not None and cid not in known_keys:
             skipped += 1
             skip(r, "the key was deleted since the preview")
+            continue
+        if cid is not None and cid == claude_key:
+            skipped += 1
+            skip(r, aclient.CLAUDE_KEY_MSG)
             continue
         # The key may have changed since the preview: decide browser mode and hosts now.
         use_browser = cid is not None and known_keys[cid].kind == "login"

@@ -320,6 +320,11 @@ def advise(session: Session, slug: str, client) -> dict:
         raise AdviceError(502, f"Claude API error ({type(e).__name__}, HTTP {e.status_code})") \
             from None
     # From here Claude has answered and the call is billed, whatever happens next.
+    if cred_id is not None:
+        try:  # the key works: last_used_at now, last_error cleared (best effort)
+            creds.mark_used(session, cred_id, None)
+        except Exception as e:  # noqa: BLE001
+            log.warning("advice for %s: could not mark the key used: %s", slug, type(e).__name__)
     try:
         return _finish(session, slug, model, scrubber, resp)
     except AdviceError:

@@ -989,3 +989,45 @@ def test_endpoints_need_csrf(client, db_session):
     for method, url, kw in calls:
         r = getattr(client, method)(url, headers={"X-Requested-With": ""}, **kw)
         assert r.status_code == 403, (method, url)
+
+
+# --- final polish: the Claude key's last use ---------------------------------------
+
+def test_run_batch_marks_the_claude_key_used_once(serial, db_session, session_factory,
+                                                  claude_key, fake, series_ok, fred_ready,
+                                                  monkeypatch):
+    db_session.execute(update(Credential).where(Credential.id == claude_key.id)
+                       .values(last_error="key rejected", last_used_at=None))
+    db_session.commit()
+    real = creds.mark_used
+    calls = []
+    monkeypatch.setattr(creds, "mark_used",
+                        lambda s, cid, err: calls.append((cid, err)) or real(s, cid, err))
+    b, _ = make_batch(db_session, ["CPI", "Nothing"], status="running", budget_usd=Decimal("1"))
+    fake([propose(**builtin()), propose(kind="none", notes="no source")])
+    batches.run_batch(session_factory, b.id)
+    assert calls == [(claude_key.id, None)]
+    db_session.expire_all()
+    key = db_session.get(Credential, claude_key.id)
+    assert key.last_used_at is not None and key.last_error is None
+
+
+def test_run_batch_without_an_answer_does_not_mark_the_key(serial, db_session, session_factory,
+                                                          claude_key, fake, monkeypatch):
+    import anthropic
+    calls = []
+    monkeypatch.setattr(creds, "mark_used", lambda s, cid, err: calls.append((cid, err)))
+    b, _ = make_batch(db_session, ["A"], status="running", budget_usd=Decimal("1"))
+    fake([api_error(anthropic.BadRequestError, 400)])
+    batches.run_batch(session_factory, b.id)
+    assert calls == []
+
+
+def test_key_rejected_after_an_answer_keeps_the_error(serial, db_session, session_factory,
+                                                      claude_key, fake, series_ok, fred_ready):
+    import anthropic
+    b, _ = make_batch(db_session, ["CPI", "B"], status="running", budget_usd=Decimal("10"))
+    fake([propose(**builtin()), api_error(anthropic.AuthenticationError, 401)])
+    batches.run_batch(session_factory, b.id)
+    db_session.expire_all()
+    assert db_session.get(Credential, claude_key.id).last_error == "key rejected"

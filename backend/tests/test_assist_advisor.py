@@ -508,3 +508,22 @@ def test_cache_tokens_priced_by_client_cost(api, db_session, claude_key, fred, f
     assert float(u.cost_usd) == pytest.approx(want, abs=1e-6)
     assert want != aclient.cost(MODEL, 15000, 500)  # cache tokens are not priced as input
     assert u.input_tokens == 15000
+
+
+# --- final polish: the Claude key's last use ---------------------------------------
+
+def test_advice_marks_the_claude_key_used(api, db_session, claude_key, fred, fake):
+    claude_key.last_error = "key rejected"
+    db_session.flush()
+    fake(answer())
+    assert post(api).status_code == 200
+    db_session.expire_all()
+    key = db_session.get(Credential, claude_key.id)
+    assert key.last_used_at is not None and key.last_error is None
+
+
+def test_failed_advice_does_not_mark_the_key(api, db_session, claude_key, fred, fake):
+    fake(api_error(anthropic.InternalServerError, 500))
+    assert post(api).status_code == 502
+    db_session.expire_all()
+    assert db_session.get(Credential, claude_key.id).last_used_at is None

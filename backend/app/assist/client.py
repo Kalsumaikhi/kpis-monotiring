@@ -44,7 +44,8 @@ NOT_READY = {
     "key_missing": "Claude key missing",
     "bad_key_kind": BAD_KEY_MSG,
 }
-DEFAULT_MODEL = "claude-opus-5-5"
+CLAUDE_KEY_MSG = "this is the Claude key; it is only sent to api.anthropic.com"
+KEY_IN_USE_MSG = "this key is used by sources or KPIs; add a separate key for Claude"
 
 
 class AssistUnavailable(Exception):
@@ -62,6 +63,12 @@ def get_settings_row(session: Session) -> AssistantSettings:
         session.execute(insert(AssistantSettings).values(id=1).on_conflict_do_nothing())
         row = session.get(AssistantSettings, 1)
     return row
+
+
+def claude_key_id(session: Session) -> int | None:
+    """The Claude key's credential id, or None. Never creates the settings row."""
+    return session.scalar(select(AssistantSettings.credential_id)
+                          .where(AssistantSettings.id == 1))
 
 
 def key_shape_ok(row) -> bool:
@@ -137,6 +144,17 @@ def month_spend(session: Session, now: datetime | None = None) -> float:
     total = session.scalar(select(func.coalesce(func.sum(AssistUsage.cost_usd), 0))
                            .where(AssistUsage.at >= _month_start(now)))
     return float(total)
+
+
+def month_usage(session: Session, now: datetime | None = None) -> tuple[float, int, int]:
+    """(USD, input tokens, output tokens) recorded in assist_usage since the first of the
+    current UTC month."""
+    spend, tin, tout = session.execute(
+        select(func.coalesce(func.sum(AssistUsage.cost_usd), 0),
+               func.coalesce(func.sum(AssistUsage.input_tokens), 0),
+               func.coalesce(func.sum(AssistUsage.output_tokens), 0))
+        .where(AssistUsage.at >= _month_start(now))).one()
+    return float(spend), int(tin), int(tout)
 
 
 def _int(obj, name: str) -> int:

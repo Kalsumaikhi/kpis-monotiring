@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.util import iso, source_lock
 from app.api.deps import get_session
 from app.api.routes_kpis import attribution_for
+from app.assist import client as aclient
 from app.connectors import curated
 from app.connectors.registry import resolve_connector
 from app.core.pipeline import NEEDS_KEY, _supersede_held, is_incomplete
@@ -274,6 +275,8 @@ def patch_source(slug: str, body: SourcePatch, session: Session = Depends(get_se
                 raise HTTPException(422, "unknown key")
             if key.kind == "login":  # a login is a browser session, never a request header
                 raise HTTPException(422, "a login can only be used by KPIs")
+            if key.id == aclient.claude_key_id(session):
+                raise HTTPException(422, aclient.CLAUDE_KEY_MSG)
         rekeys = body.credential_id != source.credential_id
     keys_used = _supports_keys(session, source)
     if not ((rekeys and keys_used) or reseries or reversion or reurl):  # a key it never sends changes nothing

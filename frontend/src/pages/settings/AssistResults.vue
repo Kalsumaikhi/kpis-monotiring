@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ApiError, apiSend } from '../../api/client'
-import type { AssistAddResult, AssistBatch, AssistBatchDetail, AssistRow } from '../../api/types'
+import type { AssistAddResult, AssistBatch, AssistBatchDetail, AssistProposalBase, AssistRow } from '../../api/types'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { useToast } from '../../composables/useToast'
 import { usd } from '../../composables/useAssistant'
@@ -63,6 +63,13 @@ const batchBadge = (b: AssistBatch) => BATCH[b.status] ?? { status: b.status, la
 const ATTENTION: Record<string, string> = { 'needs key': 'Needs key', 'needs licence': 'Needs licence', 'low confidence': 'Low confidence' }
 const badges = (r: AssistRow) => (r.test?.attention ?? []).map((a) => ATTENTION[a] ?? a)
 const sourceLabel = (r: AssistRow) => r.test?.source_name || r.proposal?.source_slug || ''
+// Claude's other options (at most 2), shown under its note; 'none' is not an option
+const alternatives = (r: AssistRow) => (r.proposal?.alternatives ?? []).filter((a) => a.kind !== 'none').slice(0, 2)
+function altLabel(a: AssistProposalBase): string {
+  if (a.kind === 'builtin') return [a.source_slug, a.series_id].filter(Boolean).join(' · ') || 'Built-in series'
+  if (a.kind === 'covered') return `Already tracked by ${a.source_slug ?? 'a built-in source'}${a.indicator ? ` as ${a.indicator}` : ''}`
+  return 'A link to watch'
+}
 const MODE: Record<string, string> = { auto: 'auto-detect', page: 'web page', api: 'JSON API' }
 
 function testView(r: AssistRow): { ok: boolean; text: string } | null {
@@ -224,6 +231,19 @@ async function onSaved(row: AssistRow) {
                 <span v-if="r.advice || r.proposal?.notes">{{ r.advice || r.proposal?.notes }}</span>
                 <span v-else class="muted">—</span>
                 <div v-if="r.confidence" class="muted small">Confidence: {{ r.confidence }}</div>
+                <div v-if="alternatives(r).length" class="alts small" :data-test="`alts-${r.id}`">
+                  <span class="muted">Alternatives:</span>
+                  <ul>
+                    <li v-for="(a, i) in alternatives(r)" :key="i">
+                      <template v-if="a.kind === 'custom' && a.url">
+                        <a v-if="isHttpUrl(a.url)" :href="a.url" target="_blank" rel="noopener noreferrer" class="url" :data-test="`alt-link-${r.id}-${i}`">{{ shortUrl(a.url) }}</a>
+                        <code v-else class="url" :data-test="`alt-link-text-${r.id}-${i}`">{{ a.url }}</code>
+                      </template>
+                      <span v-else>{{ altLabel(a) }}</span>
+                      <span v-if="a.notes" class="muted"> — {{ a.notes }}</span>
+                    </li>
+                  </ul>
+                </div>
               </td>
               <td>
                 <div class="acts">
@@ -278,6 +298,8 @@ tr.added td { background: var(--surface-2); }
 .test { min-width: 10rem; max-width: 16rem; overflow-wrap: anywhere; }
 .note { min-width: 12rem; max-width: 22rem; }
 .url { overflow-wrap: anywhere; }
+.alts { margin-top: 4px; }
+.alts ul { margin: 2px 0 0; padding-left: 1.1rem; }
 .ok { color: var(--status-ok); font-weight: 600; }
 .warn { color: var(--status-warn); font-weight: 600; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }

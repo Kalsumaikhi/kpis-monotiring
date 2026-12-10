@@ -311,12 +311,21 @@ class AssistantSettings(Base):
     model: Mapped[str] = mapped_column(Text, server_default="claude-opus-5-5")
     web_search: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     monthly_cap_usd: Mapped[Decimal] = mapped_column(Numeric(12, 2), server_default="20")  # 0 = none
+    # set when Anthropic refused the web search tool for this key/org (matcher fallback);
+    # cleared by the next search that works, or when the owner toggles web search or the key
+    web_search_unavailable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class AssistBatch(Base):
     __tablename__ = "assist_batches"
+    # At most one batch is queued or running: a unique index on a constant, WHERE status IN
+    # ASSIST_ACTIVE_BATCH_STATUSES (as created by migration 0013).
+    __table_args__ = (
+        Index("uq_assist_batches_one_active", text("(true)"), unique=True,
+              postgresql_where=text("status IN ('queued', 'running')")),
+    )
     id: Mapped[int] = _id()
     created_at: Mapped[datetime] = _now()
     status: Mapped[str] = mapped_column(Text, server_default="draft")  # ASSIST_BATCH_STATUSES
@@ -365,8 +374,6 @@ class AssistUsage(Base):
     output_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
 
 
-# Migration 0013 also adds uq_assist_batches_one_active: a unique index on a constant WHERE
-# status IN ASSIST_ACTIVE_BATCH_STATUSES, so at most one batch is queued or running.
 Index("ix_assist_batches_created_at", AssistBatch.created_at)
 Index("ix_assist_rows_batch_position", AssistRow.batch_id, AssistRow.position)
 Index("ix_assist_usage_at", AssistUsage.at)

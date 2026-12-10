@@ -8,7 +8,8 @@ import { toasts } from '../composables/useToast'
 const settings = (over: Record<string, unknown> = {}) => ({
   ready: false, reason: 'no_key', credential_id: null, key_name: null,
   model: 'claude-opus-5-5', models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
-  web_search: true, monthly_cap_usd: 20, month_spend_usd: 1.234, ...over,
+  web_search: true, monthly_cap_usd: 20, month_spend_usd: 1.234,
+  month_input_tokens: 1234567, month_output_tokens: 8901, web_search_unavailable_at: null, ...over,
 })
 const key = (over: Record<string, unknown> = {}) => ({
   id: 1, name: 'Anthropic', kind: 'header', header_name: 'x-api-key', prefix: null, param_name: null, username: null,
@@ -145,5 +146,32 @@ describe('ClaudeCard', () => {
     await w.get('[role=alert] button').trigger('click')
     await flushPromises()
     expect(w.find('[data-test=claude-help]').exists()).toBe(true)
+  })
+
+  it('shows this month\'s input and output tokens next to the spend', async () => {
+    const w = mount(ClaudeCard)
+    await flushPromises()
+    expect(w.get('[data-test=claude-tokens]').text()).toBe('· 1,234,567 input · 8,901 output tokens')
+  })
+
+  it('says when web search is unavailable for the key, next to the switch', async () => {
+    const w = mount(ClaudeCard)
+    await flushPromises()
+    expect(w.find('[data-test=claude-web-unavailable]').exists()).toBe(false)
+    routes['GET /api/assistant'] = () => ({ status: 200, body: settings({ web_search_unavailable_at: '2026-12-10T08:00:00Z' }) })
+    const w2 = mount(ClaudeCard)
+    await flushPromises()
+    expect(w2.get('[data-test=claude-web-unavailable]').text()).toBe('Web search unavailable for this key/org')
+  })
+
+  it('shows the 409 when the chosen key is used by sources or KPIs', async () => {
+    const msg = 'this key is used by sources or KPIs; add a separate key for Claude'
+    routes['PUT /api/assistant'] = () => ({ status: 409, body: { detail: msg } })
+    const w = mount(ClaudeCard)
+    await flushPromises()
+    await w.get('[data-test=claude-key]').setValue('1')
+    await w.get('form').trigger('submit')
+    await flushPromises()
+    expect(w.get('[data-test=claude-error]').text()).toBe(msg)
   })
 })
