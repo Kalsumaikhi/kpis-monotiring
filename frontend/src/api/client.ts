@@ -8,9 +8,12 @@ export class ApiError extends Error {
   detail: string
   /** Parsed JSON error body (e.g. the used_by list of a 409), when there was one. */
   body: unknown
-  constructor(status: number, detail: string, body: unknown = null) {
+  /** Seconds from a Retry-After header (429/503), when the server sent one. */
+  retryAfter: number | null
+  constructor(status: number, detail: string, body: unknown = null, retryAfter: number | null = null) {
     super(detail)
     this.body = body
+    this.retryAfter = retryAfter
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
@@ -57,6 +60,13 @@ function handleUnauthorized(): void {
 /** CSRF guard: the API refuses unsafe methods without it (a cross-site form cannot set it). */
 const REQUESTED_WITH = { 'X-Requested-With': 'kpi-monitor' }
 
+/** Retry-After in whole seconds; only the delta-seconds form (the API never sends a date). */
+function retryAfterOf(res: Response): number | null {
+  const v = res.headers?.get?.('Retry-After')
+  if (!v || !/^\d+$/.test(v.trim())) return null
+  return Number(v.trim())
+}
+
 async function request<T>(url: string, init: RequestInit & { headers: Record<string, string> }): Promise<T> {
   let res: Response
   try {
@@ -77,7 +87,7 @@ async function request<T>(url: string, init: RequestInit & { headers: Record<str
       body = text
     }
   }
-  if (!res.ok) throw new ApiError(res.status, detailOf(body, res.statusText || `HTTP ${res.status}`), body)
+  if (!res.ok) throw new ApiError(res.status, detailOf(body, res.statusText || `HTTP ${res.status}`), body, retryAfterOf(res))
   return body as T
 }
 

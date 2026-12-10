@@ -68,4 +68,16 @@ describe('api client', () => {
     expect(fn).toHaveBeenCalledTimes(5)
     for (const [, init] of fn.mock.calls) expect(init.headers['X-Requested-With']).toBe('kpi-monitor')
   })
+
+  it('api client exposes Retry-After seconds on an error', async () => {
+    setPassword('p')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ detail: 'try again in 42 s' }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '42' } }),
+    ))
+    const err = (await apiSend('POST', '/api/sources/fred/advice').catch((e: unknown) => e)) as ApiError
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.retryAfter).toBe(42)
+    mockFetch(409, { detail: 'x' })
+    expect(((await apiGet('/api/x').catch((e: unknown) => e)) as ApiError).retryAfter).toBeNull()
+  })
 })

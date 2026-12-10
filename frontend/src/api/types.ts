@@ -365,6 +365,8 @@ export interface AssistRow {
   confidence: string | null
   error: string | null
   cost_usd: number
+  /** The KPI name a custom row will be saved under (the proposal's, else the row's); null otherwise. */
+  kpi_name_to_save: string | null
   added_at: string | null
   addable: boolean
   not_addable_reason: string | null

@@ -29,7 +29,10 @@ export const notReadyText = (reason: string | null | undefined): string =>
   (reason && NOT_READY_TEXT[reason]) || (reason ? `Not ready: ${reason}` : 'Not ready.')
 
 /** Keys the server accepts as the Claude key: a header key x-api-key (any case) with no prefix.
- * Header keys carry no host; the app only ever sends this one to api.anthropic.com. */
+ * The server (client.key_shape_ok) also requires the key's allowed hosts to be empty or only
+ * api.anthropic.com. Header keys carry no host of their own (allowed hosts come from a login's
+ * URL and "Also used on"), so this list can't check that part: a key that fails it is refused
+ * by PUT /api/assistant with 422, shown on the card. The SDK pins the host either way. */
 export const isClaudeKey = (k: StoredKey): boolean =>
   k.kind === 'header' && (k.header_name ?? '').toLowerCase() === 'x-api-key' && !k.prefix
 

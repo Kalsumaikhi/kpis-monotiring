@@ -28,7 +28,7 @@ const row = (id: number, over: Record<string, unknown> = {}) => ({
   id, batch_id: 7, position: id, kpi_name: `KPI ${id}`, source_name: 'IMF', notes: null, status: 'ready',
   proposal: { kind: 'builtin', source_slug: 'fred', series_id: 'CPIAUCSL', kpi_name: `KPI ${id}`, confidence: 'high', needs_key: false, needs_licence: false, notes: '', alternatives: [] },
   test: { kind: 'builtin', ok: true, name: 'Consumer Price Index', latest_period: '2026-10', latest_value: '321.5', fetched: true, source_name: 'FRED', attention: [] },
-  advice: 'Monthly CPI from FRED.', confidence: 'high', error: null, cost_usd: 0.1, added_at: null,
+  advice: 'Monthly CPI from FRED.', confidence: 'high', error: null, cost_usd: 0.1, kpi_name_to_save: null, added_at: null,
   addable: true, not_addable_reason: null, ...over,
 })
 const batch = (over: Record<string, unknown> = {}, rows = [row(1)]) => ({
@@ -115,6 +115,17 @@ describe('AssistPanel bulk', () => {
     expect(apiUpload).toHaveBeenCalledWith('/api/assist/parse', expect.any(FormData))
     expect(w.get('[data-test=input-error]').text()).toContain('file too large (max 2 MB)')
     w.unmount()
+  })
+
+  it('shows a 413 on pasted text as the server words it', async () => {
+    apiSend.mockRejectedValue(new ApiError(413, 'request too large'))
+    const w = mount(AssistPanel)
+    await flushPromises()
+    await w.get('[data-test=tab-many]').trigger('click')
+    await w.get('[data-test=paste]').setValue('a, b')
+    await w.get('[data-test=preview]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-test=input-error]').text()).toBe('request too large')
   })
 
   it('shows a 402 at Start with a pointer to the Claude card', async () => {
@@ -364,6 +375,98 @@ describe('AssistPanel results', () => {
     expect(w.get('[data-test=batch-status]').text()).toContain('Stopped')
     expect(w.get('[data-test=row-2]').text()).toContain('Not checked (budget)')
     expect(w.find('[data-test=retry-2]').exists()).toBe(true)
+  })
+
+  const custom = (id: number, url: string, over: Record<string, unknown> = {}) => row(id, {
+    proposal: { kind: 'custom', url, page_kind: 'api', selector: null, kpi_name: 'CPI, all items' },
+    test: { kind: 'custom', status: 'ok', text_preview: 'x', attention: [] }, kpi_name_to_save: 'CPI, all items', ...over,
+  })
+
+  it.each([
+    ['javascript:alert(document.domain)'],
+    ['JaVaScRiPt:alert(1)'],
+    ['data:text/html,<script>alert(1)</script>'],
+    ['//evil.example/x'],
+  ])('never renders a proposed %s link as a live link', async (url) => {
+    localStorage.setItem(STORE_KEY, '7')
+    apiGet.mockResolvedValue(batch({}, [custom(1, url)]))
+    const w = mount(AssistPanel)
+    await flushPromises()
+    expect(w.find('[data-test=row-1] a').exists()).toBe(false)
+    expect(w.get('[data-test=link-text-1]').text()).toBe(url)
+  })
+
+  it('links an http(s) proposal and says what name it will be saved as', async () => {
+    localStorage.setItem(STORE_KEY, '7')
+    apiGet.mockResolvedValue(batch({}, [custom(1, 'https://example.org/cpi.json'), row(2)]))
+    const w = mount(AssistPanel)
+    await flushPromises()
+    const a = w.get('[data-test=link-1]')
+    expect(a.attributes('href')).toBe('https://example.org/cpi.json')
+    expect(a.attributes('rel')).toBe('noopener noreferrer')
+    expect(a.text()).toBe('example.org/cpi.json')
+    expect(w.get('[data-test=save-as-1]').text()).toBe('Will be saved as “CPI, all items” in IMF')
+    expect(w.find('[data-test=save-as-2]').exists()).toBe(false) // built-in rows save a series id
+  })
+
+  it('reloads the row after a 409 on Retry', async () => {
+    localStorage.setItem(STORE_KEY, '7')
+    const err = row(5, { status: 'error', error: 'Claude unavailable, try again', addable: false })
+    apiGet.mockResolvedValueOnce(batch({}, [err])).mockResolvedValue(batch({}, [row(5)]))
+    apiSend.mockRejectedValue(new ApiError(409, 'this row changed meanwhile; reload and try again'))
+    const w = mount(AssistPanel)
+    await flushPromises()
+    await w.get('[data-test=retry-5]').trigger('click')
+    await flushPromises()
+    expect(apiGet).toHaveBeenCalledTimes(2)
+    expect(w.get('[data-test=row-5]').text()).toContain('this row changed meanwhile; reload and try again')
+    expect(w.get('[data-test=row-5]').text()).toContain('Ready')
+  })
+
+  it('reloads the row after a 409 on Edit and keeps the message', async () => {
+    localStorage.setItem(STORE_KEY, '7')
+    let n = 0
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/sources') return [{ slug: 'fred', name: 'FRED', access: 'api', supports_series: true }]
+      n++
+      return batch({}, [row(1, { advice: n > 1 ? 'Changed meanwhile' : 'Monthly CPI from FRED.' })])
+    })
+    apiSend.mockRejectedValue(new ApiError(409, 'this row changed meanwhile; reload and try again'))
+    const w = mount(AssistPanel, { attachTo: document.body })
+    await flushPromises()
+    await w.get('[data-test=edit-row-1]').trigger('click')
+    await flushPromises()
+    await w.get('#ap-edit-1').trigger('submit')
+    await flushPromises()
+    expect(n).toBe(2)
+    expect(w.get('[data-test=row-1]').text()).toContain('Changed meanwhile')
+    expect(w.get('[data-test=edit-error-1]').text()).toBe('this row changed meanwhile; reload and try again')
+    w.unmount()
+  })
+
+  it('backs off to 15 s after 3 failed polls and returns to 3 s after a success', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem(STORE_KEY, '7')
+    const running = batch({ status: 'running', counts: { checking: 1 } }, [row(1, { status: 'checking', addable: false })])
+    apiGet
+      .mockResolvedValueOnce(running)
+      .mockRejectedValueOnce(new ApiError(0, 'Network error'))
+      .mockRejectedValueOnce(new ApiError(0, 'Network error'))
+      .mockRejectedValueOnce(new ApiError(0, 'Network error'))
+      .mockResolvedValue(running)
+    const w = mount(AssistPanel)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3000 * 3) // three failures, 3 s apart
+    expect(apiGet).toHaveBeenCalledTimes(4)
+    expect(w.get('[data-test=batch-error]').text()).toContain('Could not refresh')
+    await vi.advanceTimersByTimeAsync(14000)
+    expect(apiGet).toHaveBeenCalledTimes(4) // backed off
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(apiGet).toHaveBeenCalledTimes(5)
+    expect(w.find('[data-test=batch-error]').exists()).toBe(false)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(apiGet).toHaveBeenCalledTimes(6) // back to 3 s
+    w.unmount()
   })
 
   it('Done with this batch forgets it', async () => {

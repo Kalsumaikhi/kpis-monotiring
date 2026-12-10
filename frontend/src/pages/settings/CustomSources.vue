@@ -5,7 +5,7 @@ import type { AdviceWhere, CustomSource, WatchTarget } from '../../api/types'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { useToast } from '../../composables/useToast'
-import { absoluteTime, relativeTime } from '../../lib/format'
+import { absoluteTime, isHttpUrl, relativeTime, shortUrl } from '../../lib/format'
 import AdviceDialog from './AdviceDialog.vue'
 import ImportDialog from './ImportDialog.vue'
 import TargetForm from './TargetForm.vue'
@@ -131,7 +131,6 @@ async function onImported() {
   note.value = "New KPIs are checked silently the first time — you'll be alerted from the second change on."
 }
 
-const shortUrl = (u: string) => u.replace(/^https?:\/\//i, '')
 
 // Ask Claude: a custom source has no series list, schedule or switch of its own on this page,
 // so those findings point at the source's group; keys go to the Keys card.
@@ -188,7 +187,7 @@ defineExpose({ load })
                 <div v-if="!t.enabled" class="muted small">Disabled</div>
                 <button v-if="t.noisy" type="button" class="noisy" :data-test="`noisy-${t.id}`" @click="openEdit(s, t, true)">⚠ Noisy — set a focus area</button>
               </td>
-              <td class="url"><a :href="t.url" target="_blank" rel="noopener noreferrer" :title="t.url">{{ shortUrl(t.url) }}</a></td>
+              <td class="url"><a v-if="isHttpUrl(t.url)" :href="t.url" target="_blank" rel="noopener noreferrer" :title="t.url">{{ shortUrl(t.url) }}</a><code v-else>{{ t.url }}</code></td>
               <td>
                 <StatusBadge :status="t.last_status" />
                 <div v-if="t.last_error" class="error-text small">{{ t.last_error }}</div>

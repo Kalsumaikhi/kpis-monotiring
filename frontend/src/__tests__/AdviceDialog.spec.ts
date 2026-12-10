@@ -37,6 +37,15 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 
+/** The page controls the anchors point at (the real cards render them). */
+function addTargets(ids = Object.values(anchors)) {
+  for (const id of ids) {
+    const el = document.createElement('input')
+    el.id = id
+    document.body.appendChild(el)
+  }
+}
+
 function open(props: Record<string, unknown> = {}) {
   return mount(AdviceDialog, { props: { open: true, slug: 'fred', sourceName: 'FRED', anchors, lastRunId: 41, ...props }, attachTo: document.body })
 }
@@ -61,6 +70,7 @@ describe('AdviceDialog', () => {
 
   it('maps each where to a link into the app', async () => {
     apiSend.mockResolvedValue(advice())
+    addTargets()
     const w = open()
     await flushPromises()
     expect(q('[data-test=where-keys]')!.getAttribute('href')).toBe('#src-fred-key')
@@ -97,9 +107,8 @@ describe('AdviceDialog', () => {
 
   it('a where link closes the dialog and focuses that control', async () => {
     apiSend.mockResolvedValue(advice())
-    const target = document.createElement('input')
-    target.id = 'src-fred-cron'
-    document.body.appendChild(target)
+    addTargets(['src-fred-cron'])
+    const target = document.getElementById('src-fred-cron')
     const w = open()
     await flushPromises()
     q('[data-test=where-schedule]')!.click()
@@ -108,6 +117,27 @@ describe('AdviceDialog', () => {
     await w.setProps({ open: false })
     await flushPromises()
     expect(document.activeElement).toBe(target)
+    w.unmount()
+  })
+
+  it('gives a hint, not a dead link, when the control is not on the page', async () => {
+    apiSend.mockResolvedValue(advice({ findings: [{ severity: 'problem', finding: 'x', action: 'y', where: 'keys' }] }))
+    addTargets(['logins']) // the Keys card exists, the source's key select does not
+    const w = open()
+    await flushPromises()
+    expect(q('[data-test=where-keys]')).toBeNull()
+    expect(q('[data-test=where-hint-keys]')!.textContent).toContain('Settings → Keys')
+    w.unmount()
+  })
+
+  it('counts down from the Retry-After header when there is one', async () => {
+    vi.useFakeTimers()
+    apiSend.mockRejectedValue(new ApiError(429, 'try again in 60 s', null, 3))
+    const w = open()
+    await flushPromises()
+    expect(q('[data-test=advice-retry]')!.textContent).toContain('Try again in 3 s')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect((q('[data-test=advice-retry]') as HTMLButtonElement).disabled).toBe(false)
     w.unmount()
   })
 

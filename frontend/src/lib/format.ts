@@ -33,3 +33,19 @@ export function fmtInterval(days: number | null | undefined): string {
   if (n >= 60) return `≈ every ${Math.round(n / 30)} months`
   return `≈ every ${n} ${n === 1 ? 'day' : 'days'}`
 }
+
+/** A link without its http(s):// prefix, for display. */
+export const shortUrl = (u: string): string => u.replace(/^https?:\/\//i, '')
+
+/** True only for an absolute http: or https: URL. Every href built from data (a link Claude
+ * proposed, a stored KPI link) goes through this, so javascript:, data: and the like never
+ * become live links. */
+export function isHttpUrl(u: unknown): u is string {
+  if (typeof u !== 'string' || !u) return false
+  try {
+    const p = new URL(u).protocol
+    return p === 'http:' || p === 'https:'
+  } catch {
+    return false
+  }
+}

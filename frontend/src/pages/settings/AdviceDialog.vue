@@ -74,7 +74,8 @@ async function ask() {
     const detail = e instanceof ApiError ? e.detail : 'Could not reach the server'
     error.value = { status, detail }
     if (status === 429) {
-      const n = Number(/(\d+)\s*s/.exec(detail)?.[1] ?? 60)
+      // Retry-After first; the "try again in N s" text is the fallback.
+      const n = (e instanceof ApiError ? e.retryAfter : null) ?? Number(/(\d+)\s*s/.exec(detail)?.[1] ?? 60)
       wait.value = Number.isFinite(n) ? Math.min(n, 3600) : 60
       timer = setInterval(() => {
         wait.value = Math.max(0, wait.value - 1)
@@ -102,7 +103,9 @@ async function findRun(mine: number) {
 function hrefFor(f: AdviceFinding): string | null {
   if (f.where === 'run_detail') return runId.value ? `/runs/${runId.value}` : null
   const id = props.anchors?.[f.where]
-  return id ? `#${id}` : null
+  // A control that isn't on the page (e.g. the Key column hidden when no source takes a key)
+  // gets the text hint instead of a dead link.
+  return id && document.getElementById(id) ? `#${id}` : null
 }
 
 async function go(href: string | null, ev: MouseEvent) {
