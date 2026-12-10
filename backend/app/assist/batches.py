@@ -172,6 +172,14 @@ def _claim(session_factory, batch_id: int) -> int | None:
         return rid
 
 
+def _has_queued(session_factory, batch_id: int) -> bool:
+    with session_factory() as s:
+        found = s.scalar(select(AssistRow.id).where(AssistRow.batch_id == batch_id,
+                                                    AssistRow.status == "queued").limit(1))
+        s.commit()
+        return found is not None
+
+
 def _limits(session_factory, batch_id: int, in_flight: int = 0) -> tuple | None:
     """The stop to apply before the next row starts, or None to go on. Rows still running
     count at one row's estimate each, so 2 parallel rows cannot overshoot the budget or the
@@ -240,10 +248,14 @@ def _drain(session_factory, batch_id: int, client, cache: dict, http,
             if stop_event is not None and stop_event.is_set():
                 stop = SHUTDOWN
                 break
-            stop = _limits(session_factory, batch_id, len(pending))
-            if stop is not None:
-                break
-            row_id = _claim(session_factory, batch_id)
+            # the limits apply only when a row is waiting: a batch whose rows are all
+            # checked ends done, even when the last one took it past the budget
+            row_id = None
+            if _has_queued(session_factory, batch_id):
+                stop = _limits(session_factory, batch_id, len(pending))
+                if stop is not None:
+                    break
+                row_id = _claim(session_factory, batch_id)
             if row_id is None:
                 if not pending:
                     break

@@ -309,6 +309,29 @@ def test_budget_stops_batch_cleanly(serial, db_session, session_factory, claude_
     assert float(db_session.get(AssistRow, rows[0].id).cost_usd) == pytest.approx(ROW_USD)
 
 
+def test_last_row_over_budget_ends_done(client, serial, db_session, session_factory,
+                                        claude_key, fake, series_ok, fred_ready):
+    """The limits apply only to a row waiting to start: when the last retried row takes
+    the spend past the budget, every row was checked and the batch ends done, not stopped."""
+    b, rows = make_batch(db_session, ["A", "B"], status="stopped", budget_usd=Decimal("0.30"),
+                         cost_usd=Decimal("0.30"), error="batch budget reached")
+    rows[0].status = "ready"
+    rows[1].status, rows[1].error = "skipped_budget", "Not checked (budget)"
+    db_session.commit()
+    assert client.post(f"/api/assist/rows/{rows[1].id}/retry").status_code == 200
+    db_session.expire_all()
+    assert float(db_session.get(AssistBatch, b.id).budget_usd) == pytest.approx(0.60)
+    big = propose(**builtin())
+    big.usage = usage(i=100_000, o=0)  # $0.40: the spend ends at 0.70, past the 0.60 budget
+    fake([big])
+    assert batches.poll_assist_once(session_factory) == 1
+    db_session.expire_all()
+    batch = db_session.get(AssistBatch, b.id)
+    assert float(batch.cost_usd) == pytest.approx(0.70)
+    assert db_session.get(AssistRow, rows[1].id).status == "ready"
+    assert (batch.status, batch.error) == ("done", None)
+
+
 def test_monthly_cap_stops_batch(serial, db_session, session_factory, claude_key, fake, series_ok, fred_ready):
     get_settings_row(db_session).monthly_cap_usd = Decimal("1.00")
     db_session.add(AssistUsage(kind="advice", cost_usd=Decimal("0.85")))
