@@ -444,6 +444,29 @@ describe('AssistPanel results', () => {
     w.unmount()
   })
 
+  it('closes Edit when a 409 reload shows the row is no longer editable', async () => {
+    localStorage.setItem(STORE_KEY, '7')
+    let n = 0
+    apiGet.mockImplementation(async (path: string) => {
+      if (path === '/api/sources') return [{ slug: 'fred', name: 'FRED', access: 'api', supports_series: true }]
+      n++
+      return batch({}, [n > 1 ? row(1, { status: 'checking', addable: false }) : row(1)])
+    })
+    apiSend.mockRejectedValue(new ApiError(409, 'this row is being checked; try again when it finishes'))
+    const w = mount(AssistPanel, { attachTo: document.body })
+    await flushPromises()
+    await w.get('[data-test=edit-row-1]').trigger('click')
+    await flushPromises()
+    expect(w.find('#ap-edit-1').exists()).toBe(true)
+    await w.get('#ap-edit-1').trigger('submit')
+    await flushPromises()
+    expect(n).toBe(2)
+    expect(w.find('#ap-edit-1').exists()).toBe(false)
+    expect(w.find('[data-test=edit-row-1]').exists()).toBe(false)
+    expect(w.get('[data-test=row-1]').text()).toContain('Checking')
+    w.unmount()
+  })
+
   it('backs off to 15 s after 3 failed polls and returns to 3 s after a success', async () => {
     vi.useFakeTimers()
     localStorage.setItem(STORE_KEY, '7')

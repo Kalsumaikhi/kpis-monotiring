@@ -138,7 +138,7 @@ async function save() {
 </template>
 
 <style scoped>
-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-end; position: sticky; left: 10px; max-width: min(48rem, calc(100vw - 72px)); }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: flex-end; position: sticky; left: 10px; max-width: min(48rem, calc(100vw - 100px)); }
 .field { flex: 1 1 10rem; }
 .field.wide { flex: 2 1 16rem; }
 .opt { font-weight: 400; }

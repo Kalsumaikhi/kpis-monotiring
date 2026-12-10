@@ -91,6 +91,12 @@ function testView(r: AssistRow): { ok: boolean; text: string } | null {
 }
 
 const canEdit = (r: AssistRow) => !r.added_at && r.status !== 'queued' && r.status !== 'checking'
+// A refresh (a 409 reload, polling) can make the row being edited uneditable: close its form.
+watch(rows, (list) => {
+  if (editingId.value === null) return
+  const r = list.find((x) => x.id === editingId.value)
+  if (!r || !canEdit(r)) editingId.value = null
+})
 const canRetry = (r: AssistRow) => !r.added_at && (r.status === 'error' || r.status === 'skipped_budget')
 const reasonText = (r: AssistRow) => r.not_addable_reason && r.not_addable_reason !== 'not addable' && r.not_addable_reason !== 'already added' ? r.not_addable_reason : ''
 
