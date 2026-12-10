@@ -275,7 +275,7 @@ The card also has:
 
 ### Adding KPIs: "Add KPIs with Claude"
 
-The panel sits above Custom sources and has two tabs:
+The panel sits below the Claude assistant card, above Custom sources, and has two tabs:
 
 - **One KPI**: KPI, Source and optional Notes (for example a country or a frequency), then **Find**.
 - **Many KPIs**: paste one KPI per line as `KPI, Source`, or upload a `.xlsx` or `.csv` with the columns `KPI name`, `Source name` and optionally `Notes`. Then **Preview**.
@@ -284,7 +284,7 @@ The panel sits above Custom sources and has two tabs:
   - **200 rows at most per batch.** More is refused with "split into batches of 200"; nothing is cut off.
   - It then shows "N rows · about $X · about M min". Click **Start**.
 
-The results table fills in as rows finish (about half a minute each, two at a time). You can leave the page and come back: the panel remembers the last batch. Each row shows its status, the proposal, the app's own test with a sample value, badges ("Needs key", "Needs licence", "Low confidence") and Claude's note. A custom row says the name it will be saved as.
+The results table fills in as rows finish (about half a minute each, two at a time). You can leave the page and come back: the panel remembers the last batch until you click "Done with this batch". Each row shows its status, the proposal, the app's own test with a sample value, badges ("Needs key", "Needs licence", "Low confidence") and Claude's note. A link row also says "Will be saved as “*KPI name*” in *source*".
 
 | Status | Meaning | Can be added? |
 |---|---|---|
@@ -296,7 +296,7 @@ The results table fills in as rows finish (about half a minute each, two at a ti
 | Error | Something went wrong for this row (see Troubleshooting) | No; use Retry |
 | Not checked (budget) | The batch stopped at its budget or the monthly cap before this row | No; use Retry |
 
-- **Edit** changes a proposal (the built-in source and series id, or the link, mode and CSS selector) and tests it again straight away.
+- **Edit** opens a form under the row: "Track as" a built-in source's series (source and series id) or a link to watch (link, mode and CSS selector). **Save and re-test** tests it again straight away.
 - **Retry** (on Error and "Not checked" rows) checks the row again with Claude.
 - **Add selected** adds the ticked rows and lists any it skipped, with the reason. Adding twice is harmless.
   - A **built-in** proposal appends the series id to that source's tracked series, exactly as the series editor does. Its first fetch is the usual silent baseline.
