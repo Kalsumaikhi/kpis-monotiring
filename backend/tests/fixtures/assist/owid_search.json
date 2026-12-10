@@ -1,0 +1,84 @@
+{
+ "query": "military expenditure",
+ "results": [
+  {
+   "title": "Military spending as a share of government spending",
+   "slug": "military-expenditure-as-a-share-of-government-spending",
+   "subtitle": "Military expenditure divided by government spending, expressed as a percentage. Includes military and civil personnel, operation and maintenance, procurement, military research and development, infrastructure, and aid.",
+   "variantName": "",
+   "source": "Stockholm International Peace Research Institute (2026)",
+   "type": "chart",
+   "availableEntities": [
+    "Bosnia and Herzegovina",
+    "Czechia",
+    "Democratic Republic of Congo"
+   ],
+   "availableTabs": [
+    "Table",
+    "WorldMap",
+    "LineChart",
+    "DiscreteBar",
+    "Dumbbell",
+    "SlopeChart",
+    "Marimekko"
+   ],
+   "publishedAt": "2024-07-30T12:02:48.000Z",
+   "updatedAt": "2026-11-25T10:44:03.000Z",
+   "url": "https://ourworldindata.org/grapher/military-expenditure-as-a-share-of-government-spending"
+  },
+  {
+   "title": "Military spending as a share of GDP",
+   "slug": "military-spending-as-a-share-of-gdp-sipri",
+   "subtitle": "Military expenditure divided by gross domestic product, expressed as a percentage. Includes military and civil personnel, operation and maintenance, procurement, military research and development, infrastructure, and aid.",
+   "variantName": "Shorter-term data from SIPRI",
+   "source": "Stockholm International Peace Research Institute (2026)",
+   "type": "chart",
+   "availableEntities": [
+    "Bosnia and Herzegovina",
+    "Czechia",
+    "Democratic Republic of Congo"
+   ],
+   "availableTabs": [
+    "Table",
+    "WorldMap",
+    "LineChart",
+    "DiscreteBar",
+    "Dumbbell",
+    "SlopeChart",
+    "Marimekko"
+   ],
+   "publishedAt": "2018-04-11T17:31:42.000Z",
+   "updatedAt": "2026-06-25T09:23:12.000Z",
+   "url": "https://ourworldindata.org/grapher/military-spending-as-a-share-of-gdp-sipri"
+  },
+  {
+   "title": "Military spending as a share of GDP",
+   "slug": "military-spending-as-a-share-of-gdp-gmsd",
+   "subtitle": "Military expenditure divided by gross domestic product, expressed as a percentage.",
+   "variantName": "Long-term data from GMSD",
+   "source": "Barnum et al. – Global Military Spending Dataset (2025)",
+   "type": "chart",
+   "availableEntities": [
+    "Bosnia and Herzegovina",
+    "Czechia",
+    "Democratic Republic of Congo"
+   ],
+   "availableTabs": [
+    "Table",
+    "WorldMap",
+    "LineChart",
+    "DiscreteBar",
+    "Dumbbell",
+    "SlopeChart",
+    "Marimekko"
+   ],
+   "publishedAt": "2024-07-30T12:02:47.000Z",
+   "updatedAt": "2026-11-25T10:44:03.000Z",
+   "url": "https://ourworldindata.org/grapher/military-spending-as-a-share-of-gdp-gmsd"
+  }
+ ],
+ "nbHits": 3,
+ "page": 0,
+ "nbPages": 1,
+ "hitsPerPage": 20
+}

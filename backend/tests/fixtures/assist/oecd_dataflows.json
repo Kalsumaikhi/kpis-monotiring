@@ -1,0 +1,212 @@
+{
+ "data": {
+  "dataflows": [
+   {
+    "links": [
+     {
+      "rel": "self",
+      "href": "https://sdmx.oecd.org/public/rest/dataflow/OECD.SDD.STES/DSD_STES@DF_CLI/4.1",
+      "type": "dataflow",
+      "uri": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/2.0.0/sdmx-json-structure-schema.json",
+      "urn": "urn:sdmx:org.sdmx.infomodel.datastructure.Dataflow=OECD.SDD.STES:DSD_STES@DF_CLI(4.1)"
+     }
+    ],
+    "id": "DSD_STES@DF_CLI",
+    "annotations": [
+     {
+      "type": "NonFinalArtefact",
+      "text": "false",
+      "texts": {
+       "en": "false"
+      }
+     }
+    ],
+    "name": "Composite leading indicators",
+    "names": {
+     "en": "Composite leading indicators"
+    },
+    "version": "4.1",
+    "agencyID": "OECD.SDD.STES",
+    "isExternalReference": true
+   },
+   {
+    "links": [
+     {
+      "rel": "self",
+      "href": "https://sdmx.oecd.org/public/rest/dataflow/OECD.SDD.TPS/DSD_PRICES@DF_PRICES_ALL/1.0",
+      "type": "dataflow",
+      "uri": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/2.0.0/sdmx-json-structure-schema.json",
+      "urn": "urn:sdmx:org.sdmx.infomodel.datastructure.Dataflow=OECD.SDD.TPS:DSD_PRICES@DF_PRICES_ALL(1.0)"
+     }
+    ],
+    "id": "DSD_PRICES@DF_PRICES_ALL",
+    "annotations": [
+     {
+      "type": "NonFinalArtefact",
+      "text": "false",
+      "texts": {
+       "en": "false"
+      }
+     }
+    ],
+    "name": "Consumer price indices (CPIs, HICPs), COICOP 1999",
+    "names": {
+     "en": "Consumer price indices (CPIs, HICPs), COICOP 1999"
+    },
+    "version": "1.0",
+    "agencyID": "OECD.SDD.TPS",
+    "isExternalReference": true
+   },
+   {
+    "links": [
+     {
+      "rel": "self",
+      "href": "https://sdmx.oecd.org/public/rest/dataflow/OECD.EDU.IMEP/DSD_EAG_LSO_EA@DF_LSO_NEAC_DISTR_DURUNEMP/1.0",
+      "type": "dataflow",
+      "uri": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/2.0.0/sdmx-json-structure-schema.json",
+      "urn": "urn:sdmx:org.sdmx.infomodel.datastructure.Dataflow=OECD.EDU.IMEP:DSD_EAG_LSO_EA@DF_LSO_NEAC_DISTR_DURUNEMP(1.0)"
+     }
+    ],
+    "id": "DSD_EAG_LSO_EA@DF_LSO_NEAC_DISTR_DURUNEMP",
+    "annotations": [
+     {
+      "type": "NonFinalArtefact",
+      "text": "false",
+      "texts": {
+       "en": "false"
+      }
+     }
+    ],
+    "name": "Duration of unemployment distribution among unemployed adults, by educational attainment, age group and gender",
+    "names": {
+     "en": "Duration of unemployment distribution among unemployed adults, by educational attainment, age group and gender"
+    },
+    "version": "1.0",
+    "agencyID": "OECD.EDU.IMEP",
+    "isExternalReference": true
+   },
+   {
+    "links": [
+     {
+      "rel": "self",
+      "href": "https://sdmx.oecd.org/public/rest/dataflow/OECD.EDU.IMEP/DSD_EAG_LSO_EA@DF_LSO_NEAC_UNEMP/1.0",
+      "type": "dataflow",
+      "uri": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/2.0.0/sdmx-json-structure-schema.json",
+      "urn": "urn:sdmx:org.sdmx.infomodel.datastructure.Dataflow=OECD.EDU.IMEP:DSD_EAG_LSO_EA@DF_LSO_NEAC_UNEMP(1.0)"
+     }
+    ],
+    "id": "DSD_EAG_LSO_EA@DF_LSO_NEAC_UNEMP",
+    "annotations": [
+     {
+      "type": "NonFinalArtefact",
+      "text": "false",
+      "texts": {
+       "en": "false"
+      }
+     }
+    ],
+    "name": "Unemployment rates of adults, by educational attainment, age group and gender",
+    "names": {
+     "en": "Unemployment rates of adults, by educational attainment, age group and gender"
+    },
+    "version": "1.0",
+    "agencyID": "OECD.EDU.IMEP",
+    "isExternalReference": true
+   },
+   {
+    "links": [
+     {
+      "rel": "self",
+      "href": "https://sdmx.oecd.org/public/rest/dataflow/OECD.EDU.IMEP/DSD_EAG_LSO_EA@DF_LSO_NEAC_UNEMP_FIELD/1.0",
+      "type": "dataflow",
+      "uri": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/2.0.0/sdmx-json-structure-schema.json",
+      "urn": "urn:sdmx:org.sdmx.infomodel.datastructure.Dataflow=OECD.EDU.IMEP:DSD_EAG_LSO_EA@DF_LSO_NEAC_UNEMP_FIELD(1.0)"
+     }
+    ],
+    "id": "DSD_EAG_LSO_EA@DF_LSO_NEAC_UNEMP_FIELD",
+    "annotations": [
+     {
+      "type": "NonFinalArtefact",
+      "text": "false",
+      "texts": {
+       "en": "false"
+      }
+     }
+    ],
+    "name": "Unemployment rates of tertiary-educated adults, by field of study, tertiary educational attainment, age group and gender",
+    "names": {
+     "en": "Unemployment rates of tertiary-educated adults, by field of study, tertiary educational attainment, age group and gender"
+    },
+    "version": "1.0",
+    "agencyID": "OECD.EDU.IMEP",
+    "isExternalReference": true
+   },
+   {
+    "links": [
+     {
+      "rel": "self",
+      "href": "https://sdmx.oecd.org/public/rest/dataflow/ESTAT/SEEA_AEA_A/1.4",
+      "type": "dataflow",
+      "uri": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/2.0.0/sdmx-json-structure-schema.json",
+      "urn": "urn:sdmx:org.sdmx.infomodel.datastructure.Dataflow=ESTAT:SEEA_AEA_A(1.4)"
+     }
+    ],
+    "id": "SEEA_AEA_A",
+    "annotations": [
+     {
+      "type": "NonFinalArtefact",
+      "text": "false",
+      "texts": {
+       "en": "false"
+      }
+     }
+    ],
+    "name": "Air Emissions Accounts",
+    "names": {
+     "en": "Air Emissions Accounts"
+    },
+    "version": "1.4",
+    "agencyID": "ESTAT",
+    "isExternalReference": true
+   },
+   {
+    "links": [
+     {
+      "rel": "self",
+      "href": "https://sdmx.oecd.org/public/rest/dataflow/IAEG-SDGs/DF_SDG_GLC/1.20",
+      "type": "dataflow",
+      "uri": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/2.0.0/sdmx-json-structure-schema.json",
+      "urn": "urn:sdmx:org.sdmx.infomodel.datastructure.Dataflow=IAEG-SDGs:DF_SDG_GLC(1.20)"
+     }
+    ],
+    "id": "DF_SDG_GLC",
+    "name": "SDG Country Global Dataflow",
+    "names": {
+     "en": "SDG Country Global Dataflow"
+    },
+    "version": "1.20",
+    "agencyID": "IAEG-SDGs",
+    "isExternalReference": true
+   },
+   {
+    "links": [
+     {
+      "rel": "self",
+      "href": "https://sdmx.oecd.org/public/rest/dataflow/IAEG-SDGs/DF_SDG_GLH/1.20",
+      "type": "dataflow",
+      "uri": "https://raw.githubusercontent.com/sdmx-twg/sdmx-json/develop/structure-message/tools/schemas/2.0.0/sdmx-json-structure-schema.json",
+      "urn": "urn:sdmx:org.sdmx.infomodel.datastructure.Dataflow=IAEG-SDGs:DF_SDG_GLH(1.20)"
+     }
+    ],
+    "id": "DF_SDG_GLH",
+    "name": "SDG Harmonized Global Dataflow",
+    "names": {
+     "en": "SDG Harmonized Global Dataflow"
+    },
+    "version": "1.20",
+    "agencyID": "IAEG-SDGs",
+    "isExternalReference": true
+   }
+  ]
+ }
+}

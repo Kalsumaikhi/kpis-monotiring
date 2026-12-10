@@ -47,6 +47,15 @@ Verified 2026-12-02 (live calls, no key):
   homicide, PM2.5, safe water and sanitation, stunting, doctors and nurses, health spending
   (% GDP, per capita, out-of-pocket share) and catastrophic health spending.
 
+Catalogue search and check (Claude assistant; connectors/search.py), verified live
+2026-12-08:
+- search: ``GET /api/Indicator?$filter=contains(tolower(IndicatorName),'<word>') and ...``
+  (one ``contains`` per query word; ``'`` doubled as OData requires) with ``$top=20``:
+  ``value`` holds IndicatorCode and IndicatorName.
+- check: ``GET /api/Indicator?$filter=IndicatorCode eq '<id>'`` (``value: []`` for an
+  unknown code), then ``GET /api/<id>?$top=1&$orderby=TimeDim desc&$select=...`` (one row:
+  the latest year; which country it is for is arbitrary).
+
 Keys: two rows with the same key (dataset, indicator, country, period, dims) but different
 values raise DuplicateKeyError in the pipeline (core/diff.py) and fail the run loudly; they
 are never silently collapsed.
@@ -71,6 +80,7 @@ from urllib.parse import quote
 import httpx
 
 from app.connectors import curated
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, ParseResult
 from app.core.canonical import RawRow
 
@@ -84,6 +94,19 @@ SELECT = ",".join(("IndicatorCode", *FIELDS))
 TIMEOUT = httpx.Timeout(60, read=300)  # big indicators take about a minute
 MAX_PAGES = 500
 UNREACHABLE_AFTER = 3  # retryable series failures in a row that fail the run
+
+
+def _odata(text: str) -> str:
+    """A value for inside an OData string literal (single quotes doubled)."""
+    return str(text).replace("'", "''")
+
+
+def _values(body: dict) -> list:
+    """An OData answer's ``value`` list (ValueError if it is not a list)."""
+    value = body.get("value")
+    if not isinstance(value, list):
+        raise ValueError("OData answer without a value list")
+    return value
 
 
 class WhoGho:
@@ -129,6 +152,40 @@ class WhoGho:
         "GHED_OOPSCHE_SHA2011",  # out-of-pocket share of health expenditure
         "FINPROTECTION_CATA_TOT_10_POP",  # catastrophic health spending (>10% of budget)
     )
+
+    # --- catalogue search and check (assistant) ---------------------------------------------
+
+    def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
+        ws = lookup.words(query)
+        if not ws:
+            return []
+        flt = " and ".join(f"contains(tolower(IndicatorName),'{_odata(w)}')" for w in ws)
+        body = lookup.get_json(client, f"{API}/Indicator",
+                               params={"$filter": flt, "$top": lookup.MAX_RESULTS},
+                               headers={"Accept": "application/json"})
+        return [lookup.entry(v["IndicatorCode"], v.get("IndicatorName"))
+                for v in _values(body)
+                if isinstance(v, dict) and v.get("IndicatorCode")][:lookup.MAX_RESULTS]
+
+    def check(self, client: httpx.Client, series_id: str, key=None) -> dict:
+        body = lookup.get_json(client, f"{API}/Indicator",
+                               params={"$filter": f"IndicatorCode eq '{_odata(series_id)}'"},
+                               headers={"Accept": "application/json"})
+        found = [v for v in _values(body) if isinstance(v, dict)]
+        if not found:
+            return lookup.not_found("unknown id")
+        name = found[0].get("IndicatorName")
+        body = lookup.get_json(client, f"{API}/{quote(series_id, safe='')}",
+                               params={"$top": 1, "$orderby": "TimeDim desc",
+                                       "$select": "SpatialDim,TimeDim,NumericValue,Value"},
+                               headers={"Accept": "application/json"})
+        rows = [v for v in _values(body) if isinstance(v, dict)]
+        if not rows:
+            return lookup.not_found("no observations", name)
+        value = rows[0].get("NumericValue")
+        if value is None:
+            value = rows[0].get("Value")
+        return lookup.checked(name, rows[0].get("TimeDim"), value)
 
     # --- download ------------------------------------------------------------------------
 

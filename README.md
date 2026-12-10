@@ -86,6 +86,7 @@ curl -u x:$DASHBOARD_PASSWORD -H 'X-Requested-With: kpi-monitor' -X POST localho
 - `GET /api/sources`, `PATCH /api/sources/{slug}`, `POST /api/sources/{slug}/run`
 - `GET /api/runs`, `GET /api/runs/{id}`, `GET /api/runs/{id}/changes`
 - `POST /api/runs/{id}/approve`, `POST /api/runs/{id}/reject`
+- Claude assistant (see below): `GET`/`PUT /api/assistant`, `POST /api/sources/{slug}/advice`, `POST /api/assist/parse`, `POST /api/assist/batches`, `POST /api/assist/batches/{id}/start`, `GET /api/assist/batches[/{id}]`, `PATCH /api/assist/rows/{id}`, `POST /api/assist/rows/{id}/retry`, `POST /api/assist/batches/{id}/add`
 
 ## Tests
 
@@ -150,7 +151,7 @@ All colours are CSS custom properties in `frontend/src/styles/tokens.css`, with 
 | Explorer | Source → indicator → country, with a chart, data points and change history |
 | KPI frequency | How often each indicator changes (30 days, 12 months, all time) |
 | Uploads | Manual uploads |
-| Settings | Schedules for built-in sources, and custom sources (add, test, import, disable, delete) |
+| Settings | Schedules for built-in sources, keys, the Claude assistant ("Add KPIs with Claude", "Ask Claude" per source), and custom sources (add, test, import, disable, delete) |
 
 ![Overview](docs/screenshots/overview-light.png)
 ![Overview, dark theme](docs/screenshots/overview-dark.png)
@@ -249,6 +250,105 @@ Until you sign in, the monitor does not keep trying by itself, so the site doesn
 **Safety.** The password, codes and the saved session's cookies are never shown, logged, or saved in plain text. They are kept out of run errors, raw files, page snapshots and Mattermost. A code is kept (encrypted) only until it has been typed in, then wiped. The password is only ever typed into the saved login page's site (or an "Also used on" site), and the saved session is only used for those sites. The login site's own page scripts are trusted, as in any browser you sign in with.
 
 **robots.txt.** The KPI pages behind a login are checked against the site's robots.txt as usual, but the sign-in page itself is not: sites often disallow `/login` for crawlers, and signing in is something you asked the monitor to do on your behalf.
+
+## Claude assistant
+
+The Claude assistant helps you add KPIs when you know *what* you want and *where* it comes from ("Inflation rate, IMF"), but not the link or the series code. It also reviews any source on request. It never changes anything by itself: you approve every addition.
+
+**How it works (approach "a").** For each KPI you type:
+
+1. Claude looks for a way to track it with the app's own tools: the list of built-in sources, each source's catalogue search, a series check, the safe "Test link" fetcher and, if you allow it, web search. It ends with one proposal: a series of a built-in source, "already tracked" by a built-in source, a link to watch, or "not found".
+2. The app then tests that proposal again itself. It never takes Claude's word for a test.
+3. You see the result in a table, tick the rows you want and click **Add selected**. Nothing is added before that click.
+
+### Setting it up: the Claude key
+
+1. Get an API key from the Anthropic console.
+2. In Settings → Keys, click "Add key" and choose **Header**. Header name: `x-api-key`. Leave the prefix empty. Paste the Anthropic key as the secret. There is no host to fill in: the assistant only ever sends this key to `api.anthropic.com`, whatever else is configured. (Set `KPI_SECRET_KEY` first, as for every key.)
+3. In the **Claude assistant** card (just below Keys), pick that key. Use a key of its own: a key that a source or custom KPI uses is refused with "this key is used by sources or KPIs; add a separate key for Claude", and the Claude key can't be given to a source or KPI ("this is the Claude key; it is only sent to api.anthropic.com"). The card shows "Ready" when it can be used, or "Add a Claude key" when none is picked. Saving a key of another type, or one with a prefix, is refused with "the Claude key must be a header key x-api-key for api.anthropic.com".
+
+The card also has:
+
+- **Model**: `claude-opus-5-5` by default; Sonnet and Haiku are cheaper. If Claude declines a request, Anthropic may answer with a fallback model instead; a model missing from the app's price table is counted at the highest listed price.
+- **Web search**: on by default. When on, Claude may search the web (up to 3 searches per step) to find a source's publication page when no built-in source fits. Turn it off to keep Claude to the app's own catalogues and to the links you type. If your Anthropic organisation does not offer web search, the rows carry on without it and the card shows "Web search unavailable for this key/org" next to the switch. That note goes away after the next search that works, or when you switch web search off and on again (or pick another key).
+- **Monthly cap (USD)**: $20 by default; 0 means no cap. Below it, "This month: $x.xx of $20.00" is the spend so far (calendar month, UTC), followed by the input and output tokens used this month.
+
+### Adding KPIs: "Add KPIs with Claude"
+
+The panel sits below the Claude assistant card, above Custom sources, and has two tabs:
+
+- **One KPI**: KPI, Source and optional Notes (for example a country or a frequency), then **Find**.
+- **Many KPIs**: paste one KPI per line as `KPI, Source`, or upload a `.xlsx` or `.csv` with the columns `KPI name`, `Source name` and optionally `Notes`. Then **Preview**.
+  - A pasted line splits on its **last** comma: "GDP, current prices, IMF" is the KPI "GDP, current prices" from "IMF". A tab also separates the two, with an optional third column for notes, and quoted CSV (`"GDP, current prices",IMF`) works too.
+  - The preview lists the rows, the invalid lines with the reason (for example a line with no source), and "merged duplicates: N" for repeated lines (ignoring case). No line is dropped silently.
+  - **200 rows at most per batch.** More is refused with "split into batches of 200"; nothing is cut off.
+  - It then shows "N rows · about $X · about M min". Click **Start**.
+
+The results table fills in as rows finish (about half a minute each, two at a time). You can leave the page and come back: the panel remembers the last batch until you click "Done with this batch". Each row shows its status, the proposal, the app's own test with a sample value, badges ("Needs key", "Needs licence", "Low confidence") and Claude's note, with up to 2 alternatives Claude also considered (shown only; Edit the row to use one). A link row also says "Will be saved as “*KPI name*” in *source*".
+
+| Status | Meaning | Can be added? |
+|---|---|---|
+| Checking | Waiting or being checked | No |
+| Ready | The proposal passed the app's test | Yes |
+| Needs attention | Either the test passed but something needs you (a key, a licence, low confidence: see the badges), or the test failed (shown in the Test column) | Only when the test passed; otherwise Edit it first |
+| Already tracked | A built-in source already carries this indicator ("Already tracked once *source* is enabled" if that source is still off) | Nothing to add |
+| Not found | Claude found no reliable way to track it; its note says why | No |
+| Error | Something went wrong for this row (see Troubleshooting) | No; use Retry |
+| Not checked (budget) | The batch stopped at its budget or the monthly cap before this row | No; use Retry |
+
+- **Edit** opens a form under the row: "Track as" a built-in source's series (source and series id) or a link to watch (link, mode and CSS selector). **Save and re-test** tests it again straight away.
+- **Retry** (on Error and "Not checked" rows) checks the row again with Claude.
+- **Add selected** adds the ticked rows and lists any it skipped, with the reason. Adding twice is harmless.
+  - A **built-in** proposal appends the series id to that source's tracked series, exactly as the series editor does. Its first fetch is the usual silent baseline.
+  - A **link** proposal becomes a custom KPI under the source name you typed (matched ignoring case, created if missing), so rows with the same source name land in one source. Its first check is a silent baseline. A name that already exists in that source is skipped with the usual message.
+  - **Adding never turns a source on.** A built-in source that needs your key or licence (FRED, for example) is created disabled if it doesn't exist yet, and an existing one keeps its on/off setting. Add the key or confirm the licence, then enable it yourself.
+- Batches are kept for **90 days**, then deleted with their rows. The KPIs and series you added stay; the spend history stays too.
+
+### Ask Claude on a source
+
+Every built-in source (next to "Run now") and every custom source has an **Ask Claude** button. Claude reviews the source's setup, schedule, key status and its last 10 runs, and answers with a short summary and a list of findings, each with a suggested action and a link to the control to use (the Key list, the series editor, the schedule, the on/off switch, the custom KPIs or the latest run). It only advises; it changes nothing. You can ask about each source **once a minute**; sooner, it says "try again in N s".
+
+### Costs
+
+Claude is paid per use on your Anthropic account. The app estimates the cost from each answer's token counts with its own price table, and counts batches and Ask Claude together.
+
+- **Estimate**: about $0.15 per row until 10 rows have been checked, then the average cost of the last 200 checked rows.
+- **Batch budget**: 2 × the estimate, shown at Start. The batch stops cleanly when it is reached; the rows left show "Not checked (budget)" and can be retried.
+- **Per row**: at most $2. When a row reaches it, Claude must give its answer on the next step.
+- **Monthly cap**: $20 by default (0 = no cap). Start is refused when the estimate no longer fits under the cap, and a running batch stops when the cap is reached.
+- **One batch at a time**, at most 200 rows. **Ask Claude**: once a minute per source.
+
+### Privacy: what is sent to Anthropic
+
+Sent: the KPI names, source names and notes you type; the list of built-in sources with whether each needs a key or licence and whether one is set; catalogue search and series check results; page excerpts from link tests (at most 2,000 characters each); and, for Ask Claude, the source's settings, its key's *name*, its last 10 runs (status, counts, warnings, errors) and, for a custom source, its KPI names, links, last check result and a 300-character excerpt of the last saved page.
+
+Never sent: key values, login passwords, saved login cookies. Everything passes one scrubber first, which replaces every stored key's secret (in all its forms), every login password and saved-session cookie, and the value of any link parameter that looks secret (a name containing `key`, `token`, `secret`, `password`, `sig`, `signature` or `auth`). Page text that tries to give Claude instructions is treated as data: proposals are still tested by the app and added only by you.
+
+Catalogue searches, series checks and link tests are made by the app itself, with the usual safety rules (robots.txt, no internal addresses, and 1 request per second per host within one link test; link tests for different rows are not paced against each other). A source's own key (for example FRED's) is sent only to that source, as scheduled runs do, never to Anthropic.
+
+### Troubleshooting
+
+| Message | What to do |
+|---|---|
+| "Claude assistant not ready: no Claude key chosen: pick one on the Claude assistant card" | Pick the key on the card |
+| "the Claude key must be a header key x-api-key for api.anthropic.com" | Edit the key: type Header, header name `x-api-key`, no prefix |
+| "this key is used by sources or KPIs; add a separate key for Claude" | Add a separate Header key for Claude (`x-api-key`, your Anthropic key) and pick that one on the card |
+| "this is the Claude key; it is only sent to api.anthropic.com" | Give the source or KPI its own key |
+| "Claude key missing" | The chosen key was deleted or can't be read (`KPI_SECRET_KEY` changed). Add it again and pick it on the card |
+| "Claude key rejected" | Anthropic refused the key (the key also shows the error in Keys). Replace the secret, then Retry the rows |
+| "monthly Claude cap reached" / "monthly cap reached" | Raise the cap on the card, or wait for next month |
+| "a batch is already running" | Wait for the running batch to finish |
+| "try again in N s" | Ask Claude was used for this source less than a minute ago |
+| "Not checked (budget)" | The batch reached its budget or the monthly cap. Retry the rows you still want |
+| "Claude unavailable, try again" | Anthropic was busy or unreachable. Retry later |
+| "Claude declined this request" | Claude refused this row. Reword the KPI or notes, or Edit the proposal yourself |
+| "no proposal (…)" | Claude ended without an answer (for example it ran out of steps). Retry, or add notes to narrow it down |
+| "destination not allowed" | The link points to an internal address. It can't be added; Edit it to a public link |
+| "disallowed by robots.txt" | The site asks robots not to read that page. Edit it to another page |
+| "the test failed: edit and re-test" | Edit the proposal until its test passes |
+| "a check is running for this source; try again when it finishes" | The source was busy; click Add selected again shortly |
+| "worker restarted" / "Not checked (batch ended)" | The worker stopped mid-row. Retry the row |
+| "Claude gave no usable answer" (Ask Claude) | Claude's answer could not be read. Ask again after a minute |
 
 ## Attribution
 

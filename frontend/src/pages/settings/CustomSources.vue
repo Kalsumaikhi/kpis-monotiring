@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ApiError, apiGet, apiSend } from '../../api/client'
-import type { CustomSource, WatchTarget } from '../../api/types'
+import type { AdviceWhere, CustomSource, WatchTarget } from '../../api/types'
 import ConfirmDialog from '../../components/ConfirmDialog.vue'
 import StatusBadge from '../../components/StatusBadge.vue'
 import { useToast } from '../../composables/useToast'
-import { absoluteTime, relativeTime } from '../../lib/format'
+import { absoluteTime, isHttpUrl, relativeTime, shortUrl } from '../../lib/format'
+import AdviceDialog from './AdviceDialog.vue'
 import ImportDialog from './ImportDialog.vue'
 import TargetForm from './TargetForm.vue'
 
@@ -130,11 +131,20 @@ async function onImported() {
   note.value = "New KPIs are checked silently the first time — you'll be alerted from the second change on."
 }
 
-const shortUrl = (u: string) => u.replace(/^https?:\/\//i, '')
+
+// Ask Claude: a custom source has no series list, schedule or switch of its own on this page,
+// so those findings point at the source's group; keys go to the Keys card.
+const advising = ref<CustomSource | null>(null)
+function anchorsFor(s: CustomSource): Partial<Record<AdviceWhere, string>> {
+  const group = `custom-src-${s.slug}`
+  return { keys: 'logins', series_editor: group, schedule: group, enable_toggle: group, custom_kpi: group }
+}
+
+defineExpose({ load })
 </script>
 
 <template>
-  <section class="card" aria-labelledby="custom-h">
+  <section id="custom-sources" class="card" aria-labelledby="custom-h">
     <div class="head">
       <div>
         <h2 id="custom-h">Custom sources</h2>
@@ -156,10 +166,13 @@ const shortUrl = (u: string) => u.replace(/^https?:\/\//i, '')
     <p v-if="loading" class="muted">Loading…</p>
     <p v-else-if="!sources.length && !error" class="muted empty">No custom sources yet. Use “Add KPI” or “Import from Excel” to start watching a link.</p>
 
-    <section v-for="s in sources" :key="s.slug" class="group" :aria-label="s.name">
+    <section v-for="s in sources" :id="`custom-src-${s.slug}`" :key="s.slug" class="group" :aria-label="s.name">
       <div class="ghead">
         <h3>{{ s.name }} <span class="muted count">{{ s.targets.length }} {{ s.targets.length === 1 ? 'KPI' : 'KPIs' }}</span></h3>
-        <button type="button" class="btn danger" :data-test="`delete-source-${s.slug}`" :disabled="sourceBusy === s.slug" @click="sourceToDelete = s">Delete source</button>
+        <div class="gacts">
+          <button type="button" class="btn secondary" :data-test="`ask-${s.slug}`" :aria-label="`Ask Claude about ${s.name}`" @click="advising = s">Ask Claude</button>
+          <button type="button" class="btn danger" :data-test="`delete-source-${s.slug}`" :disabled="sourceBusy === s.slug" @click="sourceToDelete = s">Delete source</button>
+        </div>
       </div>
       <p v-if="sourceErrors[s.slug]" class="error-text" role="alert" :data-test="`source-error-${s.slug}`">{{ sourceErrors[s.slug] }}</p>
       <div class="table-wrap">
@@ -174,7 +187,7 @@ const shortUrl = (u: string) => u.replace(/^https?:\/\//i, '')
                 <div v-if="!t.enabled" class="muted small">Disabled</div>
                 <button v-if="t.noisy" type="button" class="noisy" :data-test="`noisy-${t.id}`" @click="openEdit(s, t, true)">⚠ Noisy — set a focus area</button>
               </td>
-              <td class="url"><a :href="t.url" target="_blank" rel="noopener noreferrer" :title="t.url">{{ shortUrl(t.url) }}</a></td>
+              <td class="url"><a v-if="isHttpUrl(t.url)" :href="t.url" target="_blank" rel="noopener noreferrer" :title="t.url">{{ shortUrl(t.url) }}</a><code v-else>{{ t.url }}</code></td>
               <td>
                 <StatusBadge :status="t.last_status" />
                 <div v-if="t.last_error" class="error-text small">{{ t.last_error }}</div>
@@ -206,6 +219,10 @@ const shortUrl = (u: string) => u.replace(/^https?:\/\//i, '')
       :open="!!pendingForm" title="Discard unsaved changes?" message="The form you have open has changes that are not saved."
       confirm-label="Discard changes" danger @confirm="discardAndOpen" @cancel="pendingForm = null"
     />
+    <AdviceDialog
+      v-if="advising" :open="true" :slug="advising.slug" :source-name="advising.name"
+      :anchors="anchorsFor(advising)" @close="advising = null"
+    />
     <ImportDialog :open="importOpen" @close="importOpen = false" @imported="onImported" />
   </section>
 </template>
@@ -217,6 +234,7 @@ const shortUrl = (u: string) => u.replace(/^https?:\/\//i, '')
 .group { display: flex; flex-direction: column; gap: 8px; }
 .ghead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
 .ghead .btn { min-height: 32px; padding: 0 10px; }
+.gacts { display: flex; flex-wrap: wrap; gap: 6px; }
 .count { font-weight: 400; font-size: 0.8125rem; }
 .table-wrap { position: relative; overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius); }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }

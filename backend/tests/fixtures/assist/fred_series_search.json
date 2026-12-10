@@ -1,0 +1,47 @@
+{
+ "realtime_start": "2017-08-01",
+ "realtime_end": "2017-08-01",
+ "order_by": "search_rank",
+ "sort_order": "desc",
+ "count": 32,
+ "offset": 0,
+ "limit": 1000,
+ "seriess": [
+  {
+   "id": "MSIM2",
+   "realtime_start": "2017-08-01",
+   "realtime_end": "2017-08-01",
+   "title": "Monetary Services Index: M2 (preferred)",
+   "observation_start": "1967-01-01",
+   "observation_end": "2013-12-01",
+   "frequency": "Monthly",
+   "frequency_short": "M",
+   "units": "Billions of Dollars",
+   "units_short": "Bil. of $",
+   "seasonal_adjustment": "Seasonally Adjusted",
+   "seasonal_adjustment_short": "SA",
+   "last_updated": "2014-01-17 07:16:44-06",
+   "popularity": 34,
+   "group_popularity": 33,
+   "notes": "The MSI measure the flow of monetary services received each period by households"
+  },
+  {
+   "id": "MSIM1P",
+   "realtime_start": "2017-08-01",
+   "realtime_end": "2017-08-01",
+   "title": "Monetary Services Index: M1 (preferred)",
+   "observation_start": "1967-01-01",
+   "observation_end": "2013-12-01",
+   "frequency": "Monthly",
+   "frequency_short": "M",
+   "units": "Billions of Dollars",
+   "units_short": "Bil. of $",
+   "seasonal_adjustment": "Seasonally Adjusted",
+   "seasonal_adjustment_short": "SA",
+   "last_updated": "2014-01-17 07:16:45-06",
+   "popularity": 26,
+   "group_popularity": 26,
+   "notes": "The MSI measure the flow of monetary services received each period by households"
+  }
+ ]
+}

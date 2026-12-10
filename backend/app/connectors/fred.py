@@ -32,6 +32,17 @@ Verified 2026-11-28 (docs at fred.stlouisfed.org/docs/api/, live calls without a
   inflation (World Bank, annual) for the six largest economies; the US unemployment rate and
   the OECD harmonised monthly unemployment rate for the other G7 countries.
 
+Catalogue search and check (Claude assistant; connectors/search.py), 2026-12-08: no key is
+available here, so the shapes come from the examples in FRED's API docs
+(fred.stlouisfed.org/docs/api/fred/series_search.html and series_observations.html, read
+2026-12-08); a live call without a key answered HTTP 400 "Variable api_key is not set.".
+- search: ``/fred/series/search?search_text=<q>&limit=20`` (``seriess``: id, title, units,
+  frequency, observation_start/end).
+- check: ``/fred/series`` (title), then ``/fred/series/observations?sort_order=desc&limit=1``
+  (the latest observation only).
+Without a key both raise search.NeedsKey before any request. A 400 naming api_key, 401 or 403
+raises KeyRejected; the key never appears in an error.
+
 Rows: dataset and indicator are the series id; country is ISO3 where the id says it (the
 defaults all do), else the "for <Country>" part of the title, else empty. Periods follow the
 series frequency: 2025, 2025-Q3, 2025-10, or the date.
@@ -48,6 +59,7 @@ from pathlib import Path
 import httpx
 
 from app.connectors import curated
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, KeyRejected, ParseResult
 from app.core.canonical import RawRow
 
@@ -196,6 +208,54 @@ class Fred:
                 return out, None
             if not page:
                 raise ValueError(f"FRED stopped paging at {offset} of {count} observations")
+
+    # --- catalogue search and check (assistant) ---------------------------------------------
+
+    def _lookup(self, client: httpx.Client, path: str, params: dict, key: str | None) -> dict:
+        """One catalogue call. Raises NeedsKey, KeyRejected, httpx.HTTPStatusError; returns
+        the JSON body, or {"_unknown": True} for an unknown series."""
+        if not key:
+            raise lookup.NeedsKey()
+        resp = lookup.get(client, f"{API}/{path}",
+                          params={**params, "api_key": key, "file_type": "json"})
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        message = str(body.get("error_message", "")) if isinstance(body, dict) else ""
+        if resp.status_code in (401, 403) or (resp.status_code == 400 and "api_key" in message):
+            raise KeyRejected(resp.status_code)
+        if resp.status_code == 400 and "does not exist" in message:
+            return {"_unknown": True}
+        return lookup.json_body(resp, dict)
+
+    def search(self, client: httpx.Client, query: str, key: str | None = None) -> list[dict]:
+        body = self._lookup(client, "series/search",
+                            {"search_text": query, "limit": lookup.MAX_RESULTS}, key)
+        out = []
+        for s in body.get("seriess") or []:
+            if not isinstance(s, dict) or not s.get("id"):
+                continue
+            years = "-".join(str(s[k])[:4] for k in ("observation_start", "observation_end")
+                             if s.get(k))
+            coverage = ", ".join(x for x in (years, str(s.get("frequency") or "")) if x)
+            out.append(lookup.entry(s["id"], s.get("title"), s.get("units"), coverage))
+        return out[:lookup.MAX_RESULTS]
+
+    def check(self, client: httpx.Client, series_id: str, key: str | None = None) -> dict:
+        body = self._lookup(client, "series", {"series_id": series_id}, key)
+        seriess = body.get("seriess")
+        if body.get("_unknown") or not isinstance(seriess, list) or not seriess:
+            return lookup.not_found("unknown id")
+        name = seriess[0].get("title") if isinstance(seriess[0], dict) else None
+        body = self._lookup(client, "series/observations",
+                            {"series_id": series_id, "sort_order": "desc", "limit": 1}, key)
+        obs = body.get("observations") or []
+        if not obs or not isinstance(obs[0], dict):
+            return lookup.not_found("no observations", name)
+        value = str(obs[0].get("value", ""))
+        return lookup.checked(name, obs[0].get("date"),
+                              None if value.strip() in (".", "") else value)
 
     # --- parse ---------------------------------------------------------------------------
 

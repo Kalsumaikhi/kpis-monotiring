@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, field_validator
 from sqlalchemy import delete, func, select, update
@@ -18,17 +17,17 @@ from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
 from app import watch_import
+from app.assist import client as aclient
 from app.api.deps import get_session
 from app.api.util import iso, source_lock as _source_lock
 from app.connectors.watch import noisy_target_ids
 from app.core.pipeline import _supersede_held
 from app.core.canonical import dims_to_json, key_hash_for
-from app.connectors.watch.connector import _process
-from app.connectors.watch.extract import flatten_json
+from app.connectors.watch.testing import run_link_test
 from app import credentials as creds
 from app import logins
 from app.connectors.watch.fetch import (
-    NEEDS_HTTPS, NO_BROWSER_KEY, FetchState, fetch_target, preflight,
+    NEEDS_HTTPS, NO_BROWSER_KEY,
 )
 from app.config import get_settings
 from app.models import (
@@ -119,6 +118,8 @@ def _check_key(session: Session, credential_id: int | None, url: str, use_browse
     row = session.get(Credential, credential_id)
     if row is None:
         raise HTTPException(422, "unknown key")
+    if row.id == aclient.claude_key_id(session):
+        raise HTTPException(422, aclient.CLAUDE_KEY_MSG)
     if urlsplit(url).scheme != "https":
         raise HTTPException(422, NEEDS_HTTPS)
     if row.kind == "login":
@@ -223,19 +224,35 @@ def list_custom_sources(session: Session = Depends(get_session)):
     return out
 
 
-@router.post("/custom-sources", status_code=201)
-def create_target(body: TargetIn, session: Session = Depends(get_session)):
-    use_browser = _check_key(session, body.credential_id, body.url, body.use_browser)
-    source = _find_source(session, body.source_name)
+def create_custom_kpi(session: Session, source_name: str, kpi_name: str, url: str,
+                      kind: str = "auto", selector: str | None = None, *,
+                      use_browser: bool = False, credential_id: int | None = None) -> WatchTarget:
+    """Add a KPI to the custom source named `source_name` (ignoring case), creating the
+    source when missing. Flushed, not committed. HTTPException(409) for a name or link clash
+    (the session is rolled back when the clash is a constraint hit). Used by Add KPI and by
+    the Claude assistant's Add selected; callers validate the name and link first."""
+    source = _find_source(session, source_name)
     if source is not None:
-        msg = _conflict(session, source.id, body.kpi_name, body.url)
+        msg = _conflict(session, source.id, kpi_name, url)
         if msg:
             raise HTTPException(409, msg)
     try:
         if source is None:
-            source = _new_source(session, body.source_name)
-        t = _add_target(session, source, body.kpi_name, body.url, body.kind, body.selector,
-                        use_browser, body.credential_id)
+            source = _new_source(session, source_name)
+        return _add_target(session, source, kpi_name, url, kind, selector, use_browser,
+                           credential_id)
+    except IntegrityError as e:
+        session.rollback()
+        raise _integrity_409(e, "conflicting source or KPI") from None
+
+
+@router.post("/custom-sources", status_code=201)
+def create_target(body: TargetIn, session: Session = Depends(get_session)):
+    use_browser = _check_key(session, body.credential_id, body.url, body.use_browser)
+    t = create_custom_kpi(session, body.source_name, body.kpi_name, body.url, body.kind,
+                          body.selector, use_browser=use_browser,
+                          credential_id=body.credential_id)
+    try:
         session.commit()
     except IntegrityError as e:
         session.rollback()
@@ -396,8 +413,6 @@ def test_link(body: TestIn, session: Session = Depends(get_session)):
     """Fetch and extract once; nothing is written. With a login key the page is rendered
     with the saved session only: no sign-in is tried (status login_needed instead)."""
     use_browser = _check_key(session, body.credential_id, body.url, body.use_browser)
-    entry = {"id": 0, "kpi_name": "", "url": body.url, "kind": body.kind,
-             "selector": body.selector or None}
     cred = None
     state = None
     if body.credential_id is not None:
@@ -408,28 +423,8 @@ def test_link(body: TestIn, session: Session = Depends(get_session)):
         if cred.kind == "login":
             state = logins.load_state(session, cred)
         session.commit()  # end the read transaction: none held open during the fetch
-    with httpx.Client(timeout=30) as client:
-        try:
-            if cred is not None and cred.kind == "login":
-                res = preflight(client, FetchState(), body.url)
-                if res is None:
-                    res, _, _ = logins.browser_fetch(body.url, cred, state, body.kind)
-            else:
-                res = fetch_target(client, body.url, use_browser, credential=cred)
-            e = _process(entry, res, cred)
-            if e.get("error"):
-                e["error"] = creds.redact(e["error"], cred)
-        except Exception as exc:  # noqa: BLE001 - report, never 500
-            return {"status": "error", "kind": body.kind, "error": f"unexpected error: {type(exc).__name__}"}
-    out: dict = {"status": e["status"], "kind": e.get("kind", body.kind)}
-    if e["status"] != "ok":
-        out["error"] = e.get("error")
-    elif "json" in e:
-        out["json_preview"] = [{"path": p, "value": v}
-                               for p, v in list(flatten_json(e["json"]).items())[:50]]
-    else:
-        out["text_preview"] = e["text"][:2000]
-    return out
+    return run_link_test(session, body.url, body.kind, body.selector, use_browser=use_browser,
+                         credential=cred, state=state)
 
 
 # --- import ---------------------------------------------------------------------
@@ -466,6 +461,10 @@ def _classify(session: Session, rows: list[dict]) -> list[dict]:
                 out.append(res)
                 continue
             key = keys[key_name.lower()]
+            if key.id == aclient.claude_key_id(session):
+                res.update(status="invalid", error=aclient.CLAUDE_KEY_MSG)
+                out.append(res)
+                continue
             if key.kind == "login":
                 err = creds.login_host_error(key, r["url"])
                 if err:
@@ -537,6 +536,7 @@ def _confirm_rows(session: Session, rows: list[dict]) -> dict:
     created_sources = created_targets = skipped = 0
     skipped_rows: list[dict] = []
     known_keys = {row.id: row for row in session.scalars(select(Credential))}
+    claude_key = aclient.claude_key_id(session)
 
     def skip(r: dict, reason: str) -> None:
         skipped_rows.append({"row": r.get("row"), "source_name": r["source_name"],
@@ -550,6 +550,10 @@ def _confirm_rows(session: Session, rows: list[dict]) -> dict:
         if cid is not None and cid not in known_keys:
             skipped += 1
             skip(r, "the key was deleted since the preview")
+            continue
+        if cid is not None and cid == claude_key:
+            skipped += 1
+            skip(r, aclient.CLAUDE_KEY_MSG)
             continue
         # The key may have changed since the preview: decide browser mode and hosts now.
         use_browser = cid is not None and known_keys[cid].kind == "login"

@@ -1,0 +1,11 @@
+{
+ "@odata.context": "https://ghoapi.azureedge.net/api/$metadata#WHOSIS_000001(SpatialDim,TimeDim,NumericValue,Value)",
+ "value": [
+  {
+   "SpatialDim": "AFR",
+   "TimeDim": 2023,
+   "NumericValue": 65.2,
+   "Value": "65.2 [62.2-68.3]"
+  }
+ ]
+}

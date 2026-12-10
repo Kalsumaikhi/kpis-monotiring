@@ -1,0 +1,160 @@
+{
+ "page": 1,
+ "pages": 1,
+ "per_page": "5000",
+ "total": 6,
+ "source": [
+  {
+   "ETime": null,
+   "STime": null,
+   "id": "2",
+   "concept": [
+    {
+     "id": "Series",
+     "variable": [
+      {
+       "id": "MS.MIL.MPRT.KD",
+       "name": null,
+       "metatype": [
+        {
+         "id": "Limitationsandexceptions",
+         "value": "SIPRI calculates the volume of transfers to, from and between all parties using the TIV and the numb"
+        }
+       ]
+      },
+      {
+       "id": "MS.MIL.XPND.CD",
+       "name": null,
+       "metatype": [
+        {
+         "id": "Generalcomments",
+         "value": "Statistical concept(s): Although the lack of sufficiently detailed data makes it difficult to apply "
+        },
+        {
+         "id": "IndicatorName",
+         "value": "Military expenditure (current USD)"
+        },
+        {
+         "id": "Limitationsandexceptions",
+         "value": "SIPRI strives to compile reliable, consistent military expenditure data by assessing multiple source"
+        },
+        {
+         "id": "Othernotes",
+         "value": "Data for some countries are based on partial or uncertain data or rough estimates. For additional de"
+        },
+        {
+         "id": "Source",
+         "value": "SIPRI Military Expenditure Database, Stockholm International Peace Research Institute (SIPRI), uri: "
+        },
+        {
+         "id": "Statisticalconceptandmethodology",
+         "value": "Methodology: Military expenditure data is collected from primary and secondary sources. Primary sour"
+        }
+       ]
+      },
+      {
+       "id": "MS.MIL.XPND.CN",
+       "name": null,
+       "metatype": [
+        {
+         "id": "Generalcomments",
+         "value": "Statistical concept(s): Although the lack of sufficiently detailed data makes it difficult to apply "
+        },
+        {
+         "id": "IndicatorName",
+         "value": "Military expenditure (current LCU)"
+        },
+        {
+         "id": "Limitationsandexceptions",
+         "value": "SIPRI strives to compile reliable, consistent military expenditure data by assessing multiple source"
+        },
+        {
+         "id": "Longdefinition",
+         "value": "Military expenditure in local currency at current prices (by calendar year)"
+        },
+        {
+         "id": "Source",
+         "value": "SIPRI Military Expenditure Database, Stockholm International Peace Research Institute (SIPRI), uri: "
+        },
+        {
+         "id": "Statisticalconceptandmethodology",
+         "value": "Methodology: Military expenditure data is collected from primary and secondary sources. Primary sour"
+        }
+       ]
+      },
+      {
+       "id": "MS.MIL.XPND.GD.ZS",
+       "name": null,
+       "metatype": [
+        {
+         "id": "Generalcomments",
+         "value": "Statistical concept(s): Although the lack of sufficiently detailed data makes it difficult to apply "
+        },
+        {
+         "id": "IndicatorName",
+         "value": "Military expenditure (% of GDP)"
+        },
+        {
+         "id": "Limitationsandexceptions",
+         "value": "SIPRI strives to compile reliable, consistent military expenditure data by assessing multiple source"
+        },
+        {
+         "id": "Longdefinition",
+         "value": "Military expenditure by country as percentage of gross domestic product"
+        },
+        {
+         "id": "Source",
+         "value": "SIPRI Military Expenditure Database, Stockholm International Peace Research Institute (SIPRI), uri: "
+        },
+        {
+         "id": "Statisticalconceptandmethodology",
+         "value": "Methodology: Military expenditure data is collected from primary and secondary sources. Primary sour"
+        }
+       ]
+      },
+      {
+       "id": "MS.MIL.XPND.ZS",
+       "name": null,
+       "metatype": [
+        {
+         "id": "Generalcomments",
+         "value": "Statistical concept(s): Although the lack of sufficiently detailed data makes it difficult to apply "
+        },
+        {
+         "id": "IndicatorName",
+         "value": "Military expenditure (% of general government expenditure)"
+        },
+        {
+         "id": "Limitationsandexceptions",
+         "value": "SIPRI strives to compile reliable, consistent military expenditure data by assessing multiple source"
+        },
+        {
+         "id": "Longdefinition",
+         "value": "Military expenditure expressed as a percentage of general government expenditure"
+        },
+        {
+         "id": "Source",
+         "value": "SIPRI Military Expenditure Database, Stockholm International Peace Research Institute (SIPRI), uri: "
+        },
+        {
+         "id": "Statisticalconceptandmethodology",
+         "value": "Methodology: Military expenditure data is collected from primary and secondary sources. Primary sour"
+        }
+       ]
+      },
+      {
+       "id": "MS.MIL.XPRT.KD",
+       "name": null,
+       "metatype": [
+        {
+         "id": "Limitationsandexceptions",
+         "value": "SIPRI calculates the volume of transfers to, from and between all parties using the TIV and the numb"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

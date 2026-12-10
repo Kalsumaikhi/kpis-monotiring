@@ -26,8 +26,12 @@ const MAP: Record<string, { label: string; tone: Tone; icon: Icon }> = {
   never: { label: 'Not checked yet', tone: 'muted', icon: 'clock' },
 }
 
-const props = defineProps<{ status: string }>()
-const info = computed(() => MAP[props.status] ?? { label: props.status, tone: 'muted' as Tone, icon: 'circle' as Icon })
+// label: replaces the default label, keeping the status's tone and icon (e.g. the assistant's row statuses)
+const props = defineProps<{ status: string; label?: string }>()
+const info = computed(() => {
+  const base = MAP[props.status] ?? { label: props.status, tone: 'muted' as Tone, icon: 'circle' as Icon }
+  return props.label ? { ...base, label: props.label } : base
+})
 </script>
 
 <template>

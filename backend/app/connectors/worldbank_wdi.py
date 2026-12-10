@@ -13,6 +13,15 @@ Verified 2026-11-24:
 - WDISeries.csv header starts: Series Code, Topic, Indicator Name, Short definition,
   Long definition, Unit of measure, ... (Unit of measure is mostly empty).
 Aggregates and regions (e.g. AFE, WLD) are kept as-is.
+
+Catalogue search (Claude assistant; connectors/search.py), verified live 2026-12-08:
+``GET https://api.worldbank.org/v2/sources/2/concepts/series/search/<query>?format=json``
+(source 2 = WDI) answers ``{total, source: [{concept: [{id: "Series", variable: [{id,
+metatype: [{id, value}]}]}]}]}``. Each variable carries only the metadata fields that
+matched, so a series whose name did not match has no ``IndicatorName``; those are left out.
+A query with no match answers HTTP 200 with an XML ``<wb:error>`` "Data not found." (seen
+2026-12-09); that is read as no results. (``/v2/sources/2/search/<q>`` also matches
+footnotes: about 500 KB per query.) There is no check: WDI is a whole-dataset source.
 """
 
 from __future__ import annotations
@@ -20,13 +29,16 @@ from __future__ import annotations
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import pandas as pd
 
 from app.core.canonical import RawRow
+from app.connectors import search as lookup
 from app.connectors.base import IndicatorMeta, ParseResult
 
+SEARCH = "https://api.worldbank.org/v2/sources/2/concepts/series/search"
 URL = "https://databankfiles.worldbank.org/public/ddpext_download/WDI_CSV.zip"
 DATA_FILE = "WDICSV.csv"
 SERIES_FILE = "WDISeries.csv"
@@ -39,6 +51,10 @@ def _clean(v) -> str | None:
     return v.strip() if isinstance(v, str) and v.strip() else None
 
 
+def _dicts(value) -> list[dict]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
 class WorldBankWDI:
     slug = "worldbank-wdi"
     attribution = "Source: World Bank, World Development Indicators (CC BY 4.0)"
@@ -46,6 +62,30 @@ class WorldBankWDI:
     area = "economic"
     access = "api"
     raw_suffix = ".zip"
+
+    def search(self, client: httpx.Client, query: str, key=None) -> list[dict]:
+        q = " ".join(lookup.words(query))
+        def load() -> list:  # validated before it is cached
+            resp = lookup.get(client, f"{SEARCH}/{quote(q, safe='')}", params={"format": "json"})
+            if resp.status_code == 200 and resp.content.lstrip().startswith(b"<") \
+                    and b'key="Data not found."' in resp.content:
+                return []  # no match: the API answers 200 with an XML error (2026-12-09)
+            source = lookup.json_body(resp, dict).get("source")
+            if not isinstance(source, list):
+                raise ValueError("World Bank answer without a source list")
+            return source
+
+        out = []
+        for src in _dicts(lookup.cached(("worldbank-wdi", q), lookup.CATALOGUE_TTL, load)):
+            for concept in _dicts(src.get("concept")):
+                if concept.get("id") != "Series":
+                    continue
+                for v in _dicts(concept.get("variable")):
+                    meta = {m.get("id"): m.get("value") for m in _dicts(v.get("metatype"))}
+                    if isinstance(v.get("id"), str) and isinstance(meta.get("IndicatorName"), str):
+                        out.append(lookup.entry(v["id"], meta["IndicatorName"],
+                                                meta.get("Unitofmeasure")))
+        return out[:lookup.MAX_RESULTS]
 
     def download(self, client: httpx.Client, dest: Path) -> None:
         with client.stream("GET", URL, follow_redirects=True) as resp:
