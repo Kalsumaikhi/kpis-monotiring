@@ -5,6 +5,7 @@ are either blocked by the real fetcher (internal addresses) or replaced. No netw
 
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -405,11 +406,15 @@ def test_rows_run_two_at_a_time_with_one_cache(db_session, locked_factory, monke
     assert db_session.get(AssistBatch, b.id).status == "done"
 
 
-def _bumping_match(batch_id, cost=ROW_USD, delay=0.2):
+def _bumping_match(batch_id, cost=ROW_USD, delay=0.2, first_delay=None):
     """A stand-in match_row that spends `cost` after `delay` s, as match_row's per-response
-    accounting does (batch counter and usage ledger), and marks the row ready."""
+    accounting does (batch counter and usage ledger), and marks the row ready. With
+    `first_delay`, the first call finishes after that many seconds instead, so it ends while
+    the second row is still in flight."""
+    calls = itertools.count()
     def match(factory, row_id, client, cache=None, http=None):
-        time.sleep(delay)
+        n = next(calls)
+        time.sleep(first_delay if n == 0 and first_delay is not None else delay)
         with factory() as s:
             s.execute(update(AssistBatch).where(AssistBatch.id == batch_id).values(
                 cost_usd=AssistBatch.cost_usd + Decimal(str(cost))))
@@ -428,7 +433,10 @@ def test_parallel_rows_do_not_overshoot_budget(db_session, locked_factory, monke
     b, rows = make_batch(db_session, [f"K{n}" for n in range(5)], status="running",
                          budget_usd=Decimal("0.30"))
     monkeypatch.setattr(aclient, "client_factory", lambda session: object())
-    monkeypatch.setattr(matcher, "match_row", _bumping_match(b.id))
+    # The first row ends while the second is still running: only the in-flight reserve
+    # stops a third row from starting then.
+    monkeypatch.setattr(matcher, "match_row",
+                        _bumping_match(b.id, delay=0.5, first_delay=0.05))
     batches.run_batch(locked_factory, b.id)
     db_session.expire_all()
     assert [db_session.get(AssistRow, r.id).status for r in rows] == [
