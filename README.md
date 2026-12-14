@@ -41,6 +41,8 @@ curl localhost:8000/api/health
 
 The db port is not published. For local debugging, add `ports: ["5432:5432"]` to the `db` service.
 
+**SSL errors while building** ("certificate verify failed", often caused by antivirus HTTPS scanning or a company proxy): set `INSECURE_BUILD=1` in `.env` and run `docker compose up -d --build` again. This turns off certificate checks for the build downloads only. Python and npm packages are still checked against the hashes in `uv.lock` and `package-lock.json`, so a tampered package still fails the build. The running app keeps full certificate checks, so if your antivirus intercepts HTTPS, turn off its HTTPS scanning (or exclude Docker) or the app's data checks will fail with the same error.
+
 Note: the compose file was validated with `docker compose config` only. It was not run in the authoring environment, which has no Docker daemon. The pipeline was checked end to end against a local Postgres instead.
 
 ## Configuration (.env)
