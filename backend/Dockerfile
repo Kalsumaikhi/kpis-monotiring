@@ -36,13 +36,18 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
 ARG INSECURE_BUILD=0
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN uv export --frozen --no-dev --extra browser --no-emit-project -o /tmp/requirements.txt \
- && if [ "$INSECURE_BUILD" = "1" ]; then \
-      echo "WARNING: INSECURE_BUILD=1, TLS certificate checks are off for this build"; \
-      export UV_INSECURE_HOST="pypi.org files.pythonhosted.org" NODE_TLS_REJECT_UNAUTHORIZED=0; \
+# Separate steps, so a failure names the step that broke.
+RUN uv export --frozen --no-dev --extra browser --no-emit-project -o /tmp/requirements.txt
+RUN if [ "$INSECURE_BUILD" = "1" ]; then \
+      echo "WARNING: INSECURE_BUILD=1, TLS certificate checks are off for this download"; \
+      export UV_INSECURE_HOST="pypi.org files.pythonhosted.org"; \
     fi \
  && uv pip install --system --no-cache --require-hashes -r /tmp/requirements.txt \
- && playwright install --with-deps chromium \
  && rm /tmp/requirements.txt
+RUN if [ "$INSECURE_BUILD" = "1" ]; then \
+      echo "WARNING: INSECURE_BUILD=1, TLS certificate checks are off for this download"; \
+      export NODE_TLS_REJECT_UNAUTHORIZED=0; \
+    fi \
+ && playwright install --with-deps chromium
 COPY . .
 CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
