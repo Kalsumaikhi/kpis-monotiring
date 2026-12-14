@@ -1,0 +1,4 @@
+Source name,KPI name,Link
+Live test feeds,Bitcoin price (USD),https://api.coinbase.com/v2/prices/BTC-USD/spot
+Live test feeds,Earthquakes in the past hour,https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson
+Live test feeds,USD exchange rates,https://open.er-api.com/v6/latest/USD
