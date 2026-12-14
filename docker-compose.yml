@@ -12,6 +12,8 @@ services:
   api:
     build:
       context: ./backend
+      additional_contexts:
+        certs: ./certs
       args:
         INSECURE_BUILD: ${INSECURE_BUILD:-0}
     # Only the api runs migrations, so api and worker never race.
@@ -36,6 +38,8 @@ services:
   worker:
     build:
       context: ./backend
+      additional_contexts:
+        certs: ./certs
       args:
         INSECURE_BUILD: ${INSECURE_BUILD:-0}
     command: python -m app.worker
@@ -54,6 +58,8 @@ services:
   web:
     build:
       context: ./frontend
+      additional_contexts:
+        certs: ./certs
       args:
         INSECURE_BUILD: ${INSECURE_BUILD:-0}
     ports:

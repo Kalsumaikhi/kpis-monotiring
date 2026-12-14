@@ -6,3 +6,7 @@ __pycache__/
 .superpowers/
 node_modules/
 *.egg-info/
+
+# Local extra root certificates (see certs/README.md)
+certs/*
+!certs/README.md

@@ -1,9 +1,38 @@
 FROM python:3.12-slim
 # uv comes from its official image, so the build needs no pip download for it.
 COPY --from=ghcr.io/astral-sh/uv:0.11.32 /uv /bin/uv
-# INSECURE_BUILD=1 skips TLS certificate checks for build downloads only (for networks or
-# antivirus that re-sign HTTPS). Python packages are still checked against the hashes in
-# uv.lock, so a tampered package fails the build. The running app is not affected.
+
+# Extra root certificates from ./certs (an antivirus or company proxy that re-signs HTTPS).
+# They join the system bundle, which Python (httpx, Claude, uv), Node and Chromium all use.
+COPY --from=certs . /tmp/extra-certs/
+RUN set -e; n=0; \
+    for f in /tmp/extra-certs/*.cer /tmp/extra-certs/*.crt /tmp/extra-certs/*.pem; do \
+      [ -f "$f" ] || continue; \
+      if ! grep -q "BEGIN CERTIFICATE" "$f"; then \
+        echo "ERROR: $f is not a Base-64 (PEM) certificate. Export it again as 'Base-64 encoded X.509 (.CER)'."; \
+        exit 1; \
+      fi; \
+      sed 's/\r$//' "$f" > "/usr/local/share/ca-certificates/extra-$n.crt"; \
+      n=$((n+1)); \
+    done; \
+    update-ca-certificates; \
+    if [ "$n" -gt 0 ]; then \
+      apt-get update && apt-get install -y --no-install-recommends libnss3-tools \
+      && rm -rf /var/lib/apt/lists/* \
+      && mkdir -p /root/.pki/nssdb && certutil -d sql:/root/.pki/nssdb -N --empty-password \
+      && for c in /usr/local/share/ca-certificates/extra-*.crt; do \
+           certutil -d sql:/root/.pki/nssdb -A -t "C,," -n "$(basename "$c")" -i "$c"; \
+         done; \
+      echo "Trusting $n extra certificate file(s)"; \
+    fi; \
+    rm -rf /tmp/extra-certs
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+    REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+
+# INSECURE_BUILD=1 skips TLS certificate checks for build downloads only (prefer ./certs).
+# Python packages are still checked against the hashes in uv.lock, so a tampered package
+# fails the build. The running app is not affected.
 ARG INSECURE_BUILD=0
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
