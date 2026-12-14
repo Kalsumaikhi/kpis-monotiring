@@ -44,10 +44,14 @@ RUN if [ "$INSECURE_BUILD" = "1" ]; then \
     fi \
  && uv pip install --system --no-cache --require-hashes -r /tmp/requirements.txt \
  && rm /tmp/requirements.txt
+# Playwright's bundled Node needs libatomic1, which the slim image lacks.
 RUN if [ "$INSECURE_BUILD" = "1" ]; then \
       echo "WARNING: INSECURE_BUILD=1, TLS certificate checks are off for this download"; \
       export NODE_TLS_REJECT_UNAUTHORIZED=0; \
     fi \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 \
+ && rm -rf /var/lib/apt/lists/* \
  && playwright install --with-deps chromium
 COPY . .
 CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
